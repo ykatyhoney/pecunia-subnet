@@ -1,0 +1,58 @@
+# Hardware for the public subnet listing.
+# Figures follow docs/miner-guide.md and docs/validator-guide.md.
+# Miners do not run a server: the miner block is the training machine.
+# Submitting a commitment needs the chain SDK (Linux or macOS) and no GPU.
+
+version: "1.0"
+
+compute_spec:
+  miner:
+    cpu:
+      min_cores: 8
+      recommended_cores: 16
+      architecture: "x86_64"
+    gpu:
+      required: True
+      min_vram: 24          # QLoRA
+      recommended_vram: 40  # bf16 LoRA
+      min_compute_capability: 8.0
+      recommended_compute_capability: 8.0
+      recommended_gpu: "NVIDIA GPU, 40 GB, compute capability 8.0 or newer"
+    memory:
+      min_ram: 32
+      recommended_ram: 64
+    storage:
+      min_space: 100
+      recommended_space: 250
+      type: "SSD"
+    os:
+      name: "Ubuntu"
+      version: 22.04
+
+  validator:
+    cpu:
+      min_cores: 8
+      recommended_cores: 16
+      architecture: "x86_64"
+    gpu:
+      required: True
+      min_vram: 24          # tight for Qwen3-VL-8B in bf16
+      recommended_vram: 40
+      min_compute_capability: 8.0
+      recommended_compute_capability: 8.0
+      recommended_gpu: "NVIDIA GPU, 40 GB, compute capability 8.0 or newer"
+    memory:
+      min_ram: 32
+      recommended_ram: 64
+    storage:
+      min_space: 100        # base model plus the local hidden pool
+      recommended_space: 400
+      type: "SSD"
+    os:
+      name: "Ubuntu"
+      version: 22.04
+
+network_spec:
+  bandwidth:
+    download: 100
+    upload: 20

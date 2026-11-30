@@ -1,0 +1,27 @@
+{
+  "schema_version": "invoice-v1",
+  "document_type": "receipt",
+  "invoice_number": "0042-0117",
+  "invoice_date": "2024-06-11",
+  "due_date": null,
+  "currency": "EUR",
+  "purchase_order_number": null,
+  "payment_terms": null,
+  "prices_include_tax": true,
+  "supplier": {"name": "Bar Centrale di Rossi Maria", "tax_id": "IT01234567890", "address": "Via Roma 21, 40121 Bologna", "country": "IT"},
+  "customer": {"name": null, "tax_id": null, "address": null, "country": null},
+  "line_items": [
+    {"description": "Caffè espresso", "quantity": 2, "unit": null, "unit_price": 1.20, "net_amount": null, "tax_rate": 10, "tax_amount": null, "total": 2.40},
+    {"description": "Cornetto alla crema", "quantity": 2, "unit": null, "unit_price": 1.50, "net_amount": null, "tax_rate": 10, "tax_amount": null, "total": 3.00}
+  ],
+  "tax_breakdown": [
+    {"tax_type": "VAT", "rate": 10, "taxable_amount": 4.91, "tax_amount": 0.49}
+  ],
+  "subtotal": null,
+  "discount_total": null,
+  "shipping_and_fees": null,
+  "tax_total": 0.49,
+  "grand_total": 5.40,
+  "amount_paid": 5.40,
+  "amount_due": null
+}

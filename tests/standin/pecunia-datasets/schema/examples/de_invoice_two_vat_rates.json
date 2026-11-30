@@ -1,0 +1,30 @@
+{
+  "schema_version": "invoice-v1",
+  "document_type": "invoice",
+  "invoice_number": "RE-2024-00187",
+  "invoice_date": "2024-03-14",
+  "due_date": "2024-03-28",
+  "currency": "EUR",
+  "purchase_order_number": null,
+  "payment_terms": "Zahlbar innerhalb von 14 Tagen ohne Abzug",
+  "prices_include_tax": false,
+  "supplier": {"name": "Bürobedarf Müller GmbH", "tax_id": "DE123456789", "address": "Hauptstraße 12, 80331 München", "country": "DE"},
+  "customer": {"name": "Kanzlei Schmidt & Partner", "tax_id": null, "address": "Lindenallee 5, 50667 Köln", "country": "DE"},
+  "line_items": [
+    {"description": "Druckerpapier A4, 80 g, 500 Blatt", "quantity": 12, "unit": "Pack", "unit_price": 4.99, "net_amount": 59.88, "tax_rate": 19, "tax_amount": 11.38, "total": 71.26},
+    {"description": "Aktenordner breit, grau", "quantity": 15, "unit": "Stück", "unit_price": 2.49, "net_amount": 37.35, "tax_rate": 19, "tax_amount": 7.10, "total": 44.45},
+    {"description": "Toner schwarz HP 26A", "quantity": 1, "unit": "Stück", "unit_price": 48.99, "net_amount": 48.99, "tax_rate": 19, "tax_amount": 9.31, "total": 58.30},
+    {"description": "Fachzeitschrift Büro & Praxis, Jahresabo", "quantity": 1, "unit": "Stück", "unit_price": 54.00, "net_amount": 54.00, "tax_rate": 7, "tax_amount": 3.78, "total": 57.78}
+  ],
+  "tax_breakdown": [
+    {"tax_type": "VAT", "rate": 19, "taxable_amount": 146.22, "tax_amount": 27.78},
+    {"tax_type": "VAT", "rate": 7, "taxable_amount": 54.00, "tax_amount": 3.78}
+  ],
+  "subtotal": 200.22,
+  "discount_total": null,
+  "shipping_and_fees": null,
+  "tax_total": 31.56,
+  "grand_total": 231.78,
+  "amount_paid": null,
+  "amount_due": null
+}

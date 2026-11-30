@@ -1,0 +1,28 @@
+{
+  "schema_version": "invoice-v1",
+  "document_type": "invoice",
+  "invoice_number": "INV-48213",
+  "invoice_date": "2024-07-08",
+  "due_date": "2024-08-07",
+  "currency": "USD",
+  "purchase_order_number": "GA-2291",
+  "payment_terms": "Net 30",
+  "prices_include_tax": false,
+  "supplier": {"name": "Lakeside Office Supply Co.", "tax_id": null, "address": "410 Harbor Blvd, Milwaukee, WI 53202", "country": "US"},
+  "customer": {"name": "Greenway Analytics LLC", "tax_id": null, "address": "77 Pine Street, Suite 300, Madison, WI 53703", "country": "US"},
+  "line_items": [
+    {"description": "Standing desk frame SD-2", "quantity": 2, "unit": "ea", "unit_price": 189.00, "net_amount": 378.00, "tax_rate": null, "tax_amount": null, "total": null},
+    {"description": "Bamboo desktop 60 in", "quantity": 2, "unit": "ea", "unit_price": 96.50, "net_amount": 193.00, "tax_rate": null, "tax_amount": null, "total": null},
+    {"description": "Cable tray", "quantity": 4, "unit": "ea", "unit_price": 14.75, "net_amount": 59.00, "tax_rate": null, "tax_amount": null, "total": null}
+  ],
+  "tax_breakdown": [
+    {"tax_type": "SALES_TAX", "rate": 8.25, "taxable_amount": 605.00, "tax_amount": 49.91}
+  ],
+  "subtotal": 630.00,
+  "discount_total": 25.00,
+  "shipping_and_fees": 18.50,
+  "tax_total": 49.91,
+  "grand_total": 673.41,
+  "amount_paid": 200.00,
+  "amount_due": 473.41
+}

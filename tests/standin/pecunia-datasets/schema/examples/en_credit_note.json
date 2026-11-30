@@ -1,0 +1,26 @@
+{
+  "schema_version": "invoice-v1",
+  "document_type": "credit_note",
+  "invoice_number": "CN-10492",
+  "invoice_date": "2024-05-02",
+  "due_date": null,
+  "currency": "GBP",
+  "purchase_order_number": "PO-7781",
+  "payment_terms": null,
+  "prices_include_tax": false,
+  "supplier": {"name": "Northfield Lighting Ltd", "tax_id": "GB123456789", "address": "Unit 4, Canal Works, Leeds LS11 9AT", "country": "GB"},
+  "customer": {"name": "Harbour Cafe Ltd", "tax_id": null, "address": "2 Quay Street, Bristol BS1 4DJ", "country": "GB"},
+  "line_items": [
+    {"description": "Returned goods: desk lamp LX-200", "quantity": -2, "unit": "pcs", "unit_price": 34.50, "net_amount": -69.00, "tax_rate": 20, "tax_amount": -13.80, "total": -82.80}
+  ],
+  "tax_breakdown": [
+    {"tax_type": "VAT", "rate": 20, "taxable_amount": -69.00, "tax_amount": -13.80}
+  ],
+  "subtotal": -69.00,
+  "discount_total": null,
+  "shipping_and_fees": null,
+  "tax_total": -13.80,
+  "grand_total": -82.80,
+  "amount_paid": null,
+  "amount_due": null
+}

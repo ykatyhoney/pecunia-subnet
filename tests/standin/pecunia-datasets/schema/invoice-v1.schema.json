@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "invoice-v1.schema.json",
+  "title": "invoice-v1 (stand-in)",
+  "description": "Stand-in for the invoice-v1 schema of pecunia-datasets, rebuilt from the prompt skeleton and the scoring specification of the subnet repo. Replace it with the real file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "document_type", "invoice_number", "invoice_date", "due_date", "currency",
+               "purchase_order_number", "payment_terms", "prices_include_tax", "supplier", "customer", "line_items",
+               "tax_breakdown", "subtotal", "discount_total", "shipping_and_fees", "tax_total", "grand_total",
+               "amount_paid", "amount_due"],
+  "properties": {
+    "schema_version": {"const": "invoice-v1"},
+    "document_type": {"enum": ["invoice", "credit_note", "debit_note", "proforma_invoice", "receipt", "bill", "other"]},
+    "invoice_number": {"$ref": "#/$defs/text"},
+    "invoice_date": {"$ref": "#/$defs/date"},
+    "due_date": {"$ref": "#/$defs/date"},
+    "currency": {"type": ["string", "null"], "pattern": "^[A-Z]{3}$"},
+    "purchase_order_number": {"$ref": "#/$defs/text"},
+    "payment_terms": {"$ref": "#/$defs/text"},
+    "prices_include_tax": {"type": ["boolean", "null"]},
+    "supplier": {"$ref": "#/$defs/party"},
+    "customer": {"$ref": "#/$defs/party"},
+    "line_items": {"type": "array", "items": {"$ref": "#/$defs/line_item"}},
+    "tax_breakdown": {"type": "array", "items": {"$ref": "#/$defs/tax_line"}},
+    "subtotal": {"$ref": "#/$defs/amount"},
+    "discount_total": {"$ref": "#/$defs/amount"},
+    "shipping_and_fees": {"$ref": "#/$defs/amount"},
+    "tax_total": {"$ref": "#/$defs/amount"},
+    "grand_total": {"$ref": "#/$defs/amount"},
+    "amount_paid": {"$ref": "#/$defs/amount"},
+    "amount_due": {"$ref": "#/$defs/amount"}
+  },
+  "$defs": {
+    "text": {"type": ["string", "null"]},
+    "amount": {"type": ["number", "null"]},
+    "date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "party": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "tax_id", "address", "country"],
+      "properties": {
+        "name": {"$ref": "#/$defs/text"},
+        "tax_id": {"$ref": "#/$defs/text"},
+        "address": {"$ref": "#/$defs/text"},
+        "country": {"type": ["string", "null"], "pattern": "^[A-Z]{2}$"}
+      }
+    },
+    "line_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "quantity", "unit", "unit_price", "net_amount", "tax_rate", "tax_amount", "total"],
+      "properties": {
+        "description": {"$ref": "#/$defs/text"},
+        "quantity": {"$ref": "#/$defs/amount"},
+        "unit": {"$ref": "#/$defs/text"},
+        "unit_price": {"$ref": "#/$defs/amount"},
+        "net_amount": {"$ref": "#/$defs/amount"},
+        "tax_rate": {"$ref": "#/$defs/amount"},
+        "tax_amount": {"$ref": "#/$defs/amount"},
+        "total": {"$ref": "#/$defs/amount"}
+      }
+    },
+    "tax_line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tax_type", "rate", "taxable_amount", "tax_amount"],
+      "properties": {
+        "tax_type": {"$ref": "#/$defs/text"},
+        "rate": {"$ref": "#/$defs/amount"},
+        "taxable_amount": {"$ref": "#/$defs/amount"},
+        "tax_amount": {"$ref": "#/$defs/amount"}
+      }
+    }
+  }
+}
