@@ -8,7 +8,8 @@ version = "0.2.0"
 description = "Pecunia Bittensor subnet: miners train LoRA adapters that read invoices; validators score them and pay for proven progress."
 readme = "README.md"
 requires-python = ">=3.11"
-# Also needs a checkout of pecunia-datasets next to this repo, for the schema and qc.py (see pecunia/workspace.py).
+# Scoring (the validator, miner.py evaluate) also needs pecunia-datasets next to this repo, for the schema and qc.py
+# (see pecunia/workspace.py). It is private to the subnet owner; miners do not need it.
 dependencies = ["jsonschema>=4.18", "pillow>=10", "rapidfuzz>=3"]
 
 # Versions checked against their source on 2026-11-02. The chain SDK has no Windows build, and vLLM

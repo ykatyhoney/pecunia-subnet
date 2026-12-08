@@ -8,10 +8,19 @@ from __future__ import annotations
 import json
 import random
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from pathlib import Path
 
-from . import workspace  # noqa: F401  first: puts pecunia-datasets/tools on sys.path for qc
-import qc
+from . import workspace  # first: puts pecunia-datasets/tools on sys.path for qc, when it is there
+
+if workspace.FOUND:  # validators: ground truth is read exactly as pecunia-datasets' qc.py reads it
+    import qc
+    load_annotation = qc.load_json
+else:
+    def load_annotation(path) -> dict:
+        """Miners' own pools, without pecunia-datasets: a JSON file with every fractional number as a
+        Decimal, so amounts stay exact."""
+        return json.loads(Path(path).read_text(encoding="utf-8"), parse_float=Decimal)
 
 
 @dataclass(frozen=True)
@@ -50,7 +59,7 @@ def load_pool(manifests, root=None) -> list[Document]:
                 continue
             documents.append(Document(
                 entry=entry,
-                gt=qc.load_json(pool / entry["annotation_path"]),
+                gt=load_annotation(pool / entry["annotation_path"]),
                 pages=[pool / p for p in entry["page_paths"]],
                 ocr=[pool / p for p in entry["ocr_paths"]],
             ))

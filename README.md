@@ -12,6 +12,15 @@ validator: read commitments ─► fetch + verify adapter ─► run base model 
 
 The round contract shipped with this repo is [contract.json](contract.json) (`contract-v1`): Qwen3-VL-8B-Instruct at a pinned commit, LoRA rank at most 64, on the language-model projections only.
 
+## Status
+
+| | |
+| --- | --- |
+| Network | Bittensor **testnet**, **netuid 661**. Pass `--network test --netuid 661` to every `miner.py` and `validator.py` command: `contract.json` leaves `netuid` unset and defaults to `finney` (mainnet) |
+| Contract | `contract-v1` ([contract.json](contract.json)). contract-v2 is in the repo but not running |
+| Validators | The subnet owner's validator only. The hidden benchmark cannot yet be shared with other validators without leaking it ([docs/submission-contract.md](docs/submission-contract.md) §8), so outside validators are not supported for now |
+| Data | **Private, and staying that way.** The subnet's datasets, the hidden benchmark, the invoice-v1 schema file and the scorer's `qc.py` (the `pecunia-datasets` repo) belong to the subnet owner and are not published. There is no public training pool: miners collect and annotate their own invoices. Miners do not need `pecunia-datasets`: training, `check`, `submit` and `status` run without it; only `evaluate` and the validator need it |
+
 ## Two contracts
 
 The repo holds two ways to run the subnet, and the contract file a miner or validator is started with decides which. The adapter package, the commitment and the prompt are the same in both.
@@ -44,11 +53,11 @@ docs/                  miner guide, validator guide, and the specifications
 tests/                 miner and validator, against stand-ins for the chain, the Hub, and vLLM
 ```
 
-Clone this repo next to `pecunia-datasets` (the invoice-v1 schema and `qc.py`). The folder name does not matter. The hidden benchmark is not in this repo. Validators receive it from the subnet owner and keep it off the machine's public disks.
+The validator also needs `pecunia-datasets` (the invoice-v1 schema and `qc.py`, private to the subnet owner) next to this repo, or `PECUNIA_DATASETS` pointing at it. Miners don't. The hidden benchmark is not in this repo and is never published: its documents, answers, per-document scores and composition stay with the validator.
 
 ```text
 <workspace>/pecunia-subnet/      this repo
-<workspace>/pecunia-datasets/    schema and qc.py
+<workspace>/pecunia-datasets/    schema and qc.py (subnet owner's validator only)
 ```
 
 ## Install
@@ -57,7 +66,6 @@ Needs Python 3.11 or newer (the hash-pinned locks are resolved for 3.12). The ch
 
 ```bash
 git clone <this-repo> pecunia-subnet
-git clone <pecunia-datasets>          # side by side
 cd pecunia-subnet
 
 python -m venv .venv-train && source .venv-train/bin/activate
@@ -72,26 +80,36 @@ pip install --require-hashes -r requirements/validator.lock && pip install --no-
 
 ## Miner
 
-Train on the public pool, check the package, then submit. The full walkthrough is [docs/miner-guide.md](docs/miner-guide.md).
+Register a hotkey on the subnet, train on invoices you collect and annotate yourself, check the package, then submit. Miners run no server: the commitment on chain is the whole submission. The full walkthrough, including the pool layout and annotation format your data must follow, is [docs/miner-guide.md](docs/miner-guide.md) (§5).
 
 ```bash
+btcli subnets register --netuid 661 --network test --wallet <coldkey> --wallet-hotkey <hotkey>
+
 python training/train_lora.py --pool <pool>/manifests/train.jsonl \
     --model-dir models/Qwen3-VL-8B-Instruct --out ./adapter
 python neurons/miner.py check ./adapter
-python neurons/miner.py submit ./adapter --repo you/pecunia-a1 --netuid N \
+python neurons/miner.py submit ./adapter --repo you/pecunia-a1 --network test --netuid 661 \
     --wallet.name miner --wallet.hotkey default
+python neurons/miner.py status --network test --netuid 661 --wallet.name miner --wallet.hotkey default
 ```
 
-Use a new Hugging Face repo for every upload. Put the write token in `HF_TOKEN`.
+- Use a new Hugging Face repo for every upload. Put the write token in `HF_TOKEN`.
+- `submit` uploads to a private repo, commits on chain, then makes the repo public. It must be public within `publish_grace_blocks` (25 blocks, about 5 minutes) of the commitment, or validators cannot read it.
+- **What pays:** a submission is a record only if it beats the base model and every earlier submission by more than `first_mover_margin` (0.005). Each record is paid its improvement over the best score before it. Copies of someone else's weights, even nudged ones, are not paid. If nothing beats the base model, all weight goes to the owner's uid and is burned. Full rules: [docs/submission-contract.md](docs/submission-contract.md) §6.
+- Each hotkey is evaluated at most `max_evaluations_per_hotkey` (3) times per round (`round_blocks`, 7,200 blocks, about a day). Re-commit only for a new adapter: every commitment resets its block.
 
 ## Validator
+
+For now only the subnet owner runs a validator (see [Status](#status)). The code is public so that miners can see exactly how they are scored, and so that validating can open up once the hidden benchmark can be shared safely.
 
 Linux, NVIDIA GPU, compute capability 8.0 or newer. 40 GB is comfortable; 24 GB is tight. Details, the hidden pool, how to operate it, and how to keep the hotkey out of the validator's process are in [docs/validator-guide.md](docs/validator-guide.md). Hardware for the listing is [min_compute.yml](min_compute.yml).
 
 ```bash
-python neurons/validator.py --netuid N --wallet.name validator --wallet.hotkey default \
+python neurons/validator.py --network test --netuid 661 --wallet.name validator --wallet.hotkey default \
     --benchmark /data/hidden/manifests/*.jsonl --model-dir /models/Qwen3-VL-8B-Instruct
 ```
+
+To try it without a GPU or touching weights, add `--dry-run --echo-engine` (validator guide, dry runs).
 
 ## Documentation
 

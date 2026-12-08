@@ -1,6 +1,6 @@
 # Scoring Specification (score-v1)
 
-How validators turn a model's output into a score. The reference implementation is [pecunia/scoring.py](../pecunia/scoring.py), with tests in [tests/test_scoring.py](../tests/test_scoring.py). The output format and the annotation rules (what counts as printed, signs, units) are defined by the invoice-v1 schema in pecunia-datasets (`schema/README.md`); this document only covers how outputs are compared with the ground truth.
+How validators turn a model's output into a score. The reference implementation is [pecunia/scoring.py](../pecunia/scoring.py), with tests in [tests/test_scoring.py](../tests/test_scoring.py). The output format and the annotation rules (what counts as printed, signs, units) are the prompt's: `SKELETON` and `SYSTEM` in [pecunia/prompt.py](../pecunia/prompt.py). The invoice-v1 schema file and `qc.py` that the scorer loads are in pecunia-datasets, which is private to the subnet owner. This document only covers how outputs are compared with the ground truth.
 
 ## 1. Categories and weights
 
@@ -97,7 +97,7 @@ The report also gives each line-item field's mean score over the paired lines, a
 
 ## 7. Math consistency (15%)
 
-Runs the financial checks of `qc.py` (pecunia-datasets, `schema/README.md#financial-checks-and-tolerances`) on the prediction, with the same tolerances.
+Runs the financial checks of `qc.py` (pecunia-datasets, private to the subnet owner) on the prediction, with the same tolerances it applies to the ground truth.
 
 - **Applicable checks** are those that run and pass on the ground truth, minus the document's `known_exceptions` from the manifest.
 - **Each applicable check** scores the number of instances passed on the prediction divided by the larger of the prediction's and the ground truth's number of instances. Per-line checks have one instance per line, so leaving lines out does not raise the score. A check that cannot run on the prediction, because its inputs are missing, scores 0.
@@ -145,13 +145,13 @@ python -m pecunia.scoring --manifest <pool>/manifests/<name>.jsonl --predictions
 python -m pytest tests   # tests
 ```
 
-`<dir>` holds one file per document, `<document_id>.json`, containing the model's raw output. `latency.json` maps `document_id` to inference seconds. The scorer needs a checkout of pecunia-datasets next to this repository for the schema and `qc.py` (or set `PECUNIA_DATASETS`).
+`<dir>` holds one file per document, `<document_id>.json`, containing the model's raw output. `latency.json` maps `document_id` to inference seconds. The scorer needs a checkout of pecunia-datasets next to this repository for the schema and `qc.py` (or set `PECUNIA_DATASETS`), so only the subnet owner's validator can run it.
 
 ## 13. Versioning
 
 This is **score-v1**. Any change to rules, weights or thresholds gets a new version, announced before the round that uses it. Every report states the version it was scored with.
 
-The scores also depend on the invoice-v1 schema and `qc.py` from pecunia-datasets. Each report records the hashes of those two files as the scorer loaded them, so results scored against different revisions can be told apart, and a validator starts its round over when they change (the change takes effect when it restarts). The contract does not yet pin a pecunia-datasets release (submission-contract.md §8).
+The scores also depend on the invoice-v1 schema and `qc.py` from pecunia-datasets. Each report records the hashes of those two files as the scorer loaded them, so results scored against different revisions can be told apart, and a validator starts its round over when they change (the change takes effect when it restarts). The contract does not pin a pecunia-datasets revision (submission-contract.md §8).
 
 ## 14. Open points
 

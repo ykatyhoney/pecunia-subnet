@@ -30,8 +30,10 @@ from functools import lru_cache
 from pathlib import Path
 from statistics import fmean
 
-from . import workspace  # noqa: F401  first: puts pecunia-datasets/tools on sys.path for qc
-import qc
+from . import workspace  # first: puts pecunia-datasets/tools on sys.path for qc
+
+workspace.require()
+import qc  # noqa: E402
 
 try:  # optional: the same distance, computed in C
     from rapidfuzz.distance import Levenshtein as _rapidfuzz

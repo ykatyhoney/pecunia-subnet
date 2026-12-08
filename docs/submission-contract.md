@@ -89,5 +89,5 @@ Any change to `contract.json`, the prompt or the scorer is a new version, announ
 - **Base model:** pinned to `Qwen/Qwen3-VL-8B-Instruct` at `base_revision` until the subnet publishes its own base checkpoint; `module_shapes` and `num_layers` change with it.
 - **netuid:** unset until the subnet is registered.
 - **Validator capacity:** every round, a validator evaluates every current submission and every ghost. One evaluation takes minutes for a normal adapter and at most `max_seconds_per_evaluation` (30 minutes), so the number of miners one GPU can serve per round is bounded, and a few dozen hotkeys committing adapters that use up their whole budget could fill a round on purpose. The time budgets are placeholders until the reference hardware is fixed.
-- **pecunia-datasets release:** scores depend on its schema and `qc.py`. Validators log their hashes and start the round over when they change (after a restart), but the contract does not pin them yet.
+- **pecunia-datasets revision:** scores depend on its schema and `qc.py`, which are private to the subnet owner. Validators log their hashes in every report and start the round over when they change (after a restart), but the contract does not pin them.
 - **Several validators:** the hidden benchmark is local to one validator. Sharing it with more validators without leaking it is still open.

@@ -2,7 +2,11 @@
 
 How to go from a checkout to a committed adapter. The rules the validator enforces are in [submission-contract.md](submission-contract.md). Scoring is in [scoring-specification.md](scoring-specification.md).
 
-You train a LoRA adapter on the public pool, check that the package matches the contract, and submit it. Validators score it on invoices you never see. You cannot change the prompt, the decoder, or the scorer. You compete on the data and on how you train.
+You train a LoRA adapter on invoices you collect and annotate yourself, check that the package matches the contract, and submit it. Validators score it on invoices you never see. You cannot change the prompt, the decoder, or the scorer. You compete on the data and on how you train.
+
+There is no public training pool. The subnet's own data, the hidden benchmark, the invoice-v1 JSON Schema file and the scorer's `qc.py` (the `pecunia-datasets` repo) are private to the subnet owner and never published. You don't need them: everything in this guide runs without them, except `evaluate` (section 7). The output format you train for is the one in the prompt, [pecunia/prompt.py](../pecunia/prompt.py), and how it is scored is in [scoring-specification.md](scoring-specification.md).
+
+On testnet the subnet is netuid 661: wherever this guide says `--netuid N`, use `--network test --netuid 661`.
 
 This guide describes contract-v1 (`contract.json`). Training, checking and submitting are the same under contract-v2; add `--contract contract-v2.json` to the `miner.py` commands. What differs (a deadline once a round, the scorer, what earns and what is penalised, `evaluate` on a past exam) is in [rounds.md](rounds.md).
 
@@ -14,9 +18,7 @@ This guide describes contract-v1 (`contract.json`). Training, checking and submi
 | Hugging Face | An account and a write token. Put it in `HF_TOKEN`. `--hf-token` also works, but the token then appears in the process list |
 | Chain machine | Linux or macOS. The Bittensor SDK has no Windows build, so `submit` cannot run on Windows |
 | Training GPU | NVIDIA, about 40 GB for LoRA in bf16, or 24 GB with QLoRA |
-| Evaluation GPU | A separate Linux machine or virtualenv with vLLM. Do not install `.[validator]` into the training environment |
-| Schema | A checkout of pecunia-datasets next to this repo, for the invoice-v1 schema and `qc.py` (or set `PECUNIA_DATASETS`) |
-| Data | The public training pool, and a public dev pool if you want `evaluate`. The hidden benchmark stays with the validators |
+| Data | Your own invoices: page images, their OCR, and an invoice-v1 annotation for each, laid out as in section 5. The hidden benchmark stays with the validator |
 
 `contract.json` is the round contract. Read `base_model`, `base_revision`, `max_lora_rank`, and `netuid` from that file. The values below are contract-v1 as shipped in this repo; when the owner publishes a new contract, follow the new file.
 
@@ -26,7 +28,6 @@ The training stack and the validator stack pin different torch and transformers 
 
 ```bash
 git clone <pecunia-subnet>
-git clone <pecunia-datasets>          # side by side with pecunia-subnet
 cd pecunia-subnet
 
 python -m venv .venv-train
@@ -38,15 +39,7 @@ source .venv-miner/bin/activate
 pip install -e ".[miner]"             # chain and Hugging Face upload
 ```
 
-`evaluate` needs vLLM, which is the validator extra and is Linux-only:
-
-```bash
-python -m venv .venv-eval
-source .venv-eval/bin/activate
-pip install -e ".[validator]"
-```
-
-Activate `.venv-train` for section 6, `.venv-eval` for `evaluate`, and `.venv-miner` for `check`, `submit`, and `status`. `check` has no GPU requirement and runs in the miner environment.
+Activate `.venv-train` for section 6, and `.venv-miner` for `check`, `submit`, and `status`. `check` has no GPU requirement and runs in the miner environment.
 
 ## 3. Wallet
 
@@ -67,7 +60,7 @@ hf download Qwen/Qwen3-VL-8B-Instruct --revision 0c351dd01ed87e9c1b53cbc748cba10
 
 ## 5. Training pool
 
-The pool uses the pecunia-datasets layout. Paths inside a manifest are relative to the pool root, which is two directories above the manifest (`pool/manifests/train.jsonl` → `pool/`).
+You build the pool yourself. Which invoices you collect, how well you annotate them and how you vary them is most of the competition. Paths inside a manifest are relative to the pool root, which is two directories above the manifest (`pool/manifests/train.jsonl` → `pool/`).
 
 ```text
 pool/
@@ -77,11 +70,21 @@ pool/
   annotations/<document>.json
 ```
 
-Each manifest line is one document. `load_pool` keeps lines that have an `annotation_path` and ignores the rest, but it still uses unannotated lines to follow a scan back to its original. Page images and OCR files must exist. OCR is the normalised PaddleOCR-VL JSON from [scripts/preprocess_ocr.py](../scripts/preprocess_ocr.py): `{"engine", "width", "height", "blocks": [{"label", "bbox", "text"}]}`.
+Each manifest line is one JSON object per document. The trainer reads these fields:
 
-Validators score you on documents that include that OCR. A document with an empty `ocr_paths` is trained as `(no OCR text available)`, which is not what evaluation will show. The training script and `miner.py evaluate` warn when any document has no OCR, and they stop if a listed page or OCR file is missing. The pool owner runs `preprocess_ocr.py` once; miners normally only read the stored OCR, because PaddleOCR-VL output differs across hardware.
+| Field | Meaning |
+| --- | --- |
+| `document_id` | Unique id of the document |
+| `parent_document_id` | The document this one was made from (a scan or photo of a PDF, say), or `null` |
+| `page_paths` | Page images, in page order |
+| `ocr_paths` | One OCR file per page, same order (below) |
+| `annotation_path` | The document's invoice-v1 annotation, or `null` for a document without one |
 
-The hidden set is not in this pool. A score on the public dev pool is a rehearsal, not the round score.
+`load_pool` keeps lines that have an `annotation_path` and ignores the rest, but it still uses unannotated lines to follow a scan back to its original. Page images and OCR files must exist.
+
+**Annotations** are one JSON object per document with exactly the fields of the prompt's skeleton (`SKELETON` in [pecunia/prompt.py](../pecunia/prompt.py)), following the rules in its `SYSTEM` text: only what the document prints, `null` for the rest, amounts as JSON numbers, rates as percentages, dates as `YYYY-MM-DD`, ISO currency and country codes. The annotation is the answer the model learns to give, so its mistakes become the adapter's.
+
+**OCR** is the normalised PaddleOCR-VL JSON from [scripts/preprocess_ocr.py](../scripts/preprocess_ocr.py): `{"engine", "width", "height", "blocks": [{"label", "bbox", "text"}]}`. Run it on your pool with the model revisions pinned in that script; it fills in `ocr_paths`. Validators give the model OCR from the same script, run once by the subnet owner on the hidden documents. A document with an empty `ocr_paths` is trained as `(no OCR text available)`, which is not what evaluation will show. The training script warns when any document has no OCR, and stops if a listed page or OCR file is missing.
 
 ## 6. Train
 
@@ -123,21 +126,7 @@ python neurons/miner.py check ./adapter
 
 `check` is what validators run after download. It prints rank, module count, size, and the sha256 of `adapter_model.safetensors`. It refuses extra files, a rank above the contract, tensors that are not language-model LoRA A/B weights, and shapes that do not fit `module_shapes`.
 
-```bash
-source .venv-eval/bin/activate
-python neurons/miner.py evaluate ./adapter \
-    --benchmark <dev pool>/manifests/*.jsonl \
-    --model-dir models/Qwen3-VL-8B-Instruct
-```
-
-`evaluate` runs the validator engine and scorer on that pool, in chunks of `documents_per_round`, each chunk with a round's time budget. It prints the base model and then your adapter:
-
-```text
-base model: final 0.1234 on 200 documents  {"line_items": ..., "header": ..., "vat": ..., "math": ..., "json": ..., "generalization": ..., "speed": ...}
-adapter:    final 0.2345 on 200 documents  {"line_items": ..., ...}
-```
-
-`final` is the score-v1 score. To be paid in a round you must beat the base model, and every earlier submission, by more than `first_mover_margin` (0.005). A higher dev-pool score does not reserve a place on the hidden set. Category keys are line items (0.30), header (0.20), VAT (0.15), math (0.15), generalization (0.10), JSON validity (0.05), and speed (0.05).
+`miner.py evaluate` runs the validator's engine and scorer, which need the private schema and `qc.py`, so it stops on a miner's machine with `pecunia-datasets not found`. Measure your adapter on invoices you held out of training, against [scoring-specification.md](scoring-specification.md). The score-v1 categories are line items (0.30), header (0.20), VAT (0.15), math (0.15), generalization (0.10), JSON validity (0.05), and speed (0.05). To be paid in a round you must beat the base model, and every earlier submission, by more than `first_mover_margin` (0.005), on the hidden benchmark.
 
 ## 8. Submit
 
@@ -208,4 +197,4 @@ This prints the commitment validators see for this hotkey, and how many blocks a
 | `… already exists. Use a new repo for each upload …` | Upload to a new repo |
 | `ChainError: Account is not allowed to make commitments to the chain` | The hotkey is not registered on the subnet. The adapter is uploaded already: commit it with `commit --revision` once registered |
 | `ChainError: Space Limit Exceeded for the current interval` | Too many commitments this epoch (each takes at least 100 of 3,100 bytes: 24 to 31 per hotkey). Commit the uploaded revision with `commit --revision` in the next epoch |
-| `pecunia-datasets not found` | Clone pecunia-datasets next to this repo, or set `PECUNIA_DATASETS` |
+| `pecunia-datasets not found` | You ran `evaluate`, which needs the subnet owner's private scorer files. Miners cannot run it (section 7) |

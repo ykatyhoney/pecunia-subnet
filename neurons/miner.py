@@ -32,7 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # runs from a checkout without installing
 
-from pecunia import benchmark, chain as chains, contract as contracts, rounds  # noqa: E402
+from pecunia import chain as chains, contract as contracts, rounds  # noqa: E402
 from pecunia.adapter import AdapterError, check  # noqa: E402
 from pecunia.commitment import SHA_CHARS, Submission  # noqa: E402
 from pecunia.hub import HfHub, LocalHub  # noqa: E402
@@ -209,6 +209,7 @@ def main(argv=None) -> int:
         evaluate_on_exam(args, contract, parser)
 
     elif args.command == "evaluate":
+        from pecunia import benchmark
         from pecunia.evaluation import check_versions, evaluate
         from pecunia.inference import VLLMEngine
         if not (args.benchmark and args.model_dir):
