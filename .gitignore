@@ -117,3 +117,4 @@ desktop.ini
 .claude/settings.local.json
 plan.md
 diagram.md
+scripts/discord_remark.py
