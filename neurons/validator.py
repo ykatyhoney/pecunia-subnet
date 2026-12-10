@@ -42,6 +42,10 @@ machine never count against a miner. State lives in
 --state-dir/state.json (aggregate scores only, never per-document results; do not publish it) and
 is tied to one network and subnet.
 
+With --status-url the validator also sends a heartbeat, signed by its hotkey, to that address every 30
+seconds: its state, the round, the evaluation under way and the last result (pecunia/status.py). Nothing else
+is sent.
+
 --fake-chain, --local-hub and --echo-engine replace the network, Hugging Face and the model, for
 dry runs without a GPU.
 """
@@ -65,6 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # runs from a chec
 
 from pecunia import benchmark, chain as chains, contract as contracts, prompt, scoring, weights  # noqa: E402
 from pecunia import exam as exams, model_files, penalties, report as reports, rounds, signer as signers  # noqa: E402
+from pecunia import __version__, status as statuses  # noqa: E402
 from pecunia.adapter import REQUIRED, AdapterError, check, max_weights_bytes, sha256_file  # noqa: E402
 from pecunia.commitment import Submission  # noqa: E402
 from pecunia.evaluation import check_versions, evaluate, examine  # noqa: E402
@@ -76,6 +81,7 @@ BASE = "base-model"
 BASELINE = "baseline"  # contract-v2: the season's reference (an adapter the contract names, or the base model)
 EVALUATION_ATTEMPTS = 3  # tries, within a round, at an evaluation that fails for no reason the adapter can be blamed for
 MIN_FREE_BYTES = 2 << 30  # a package is not downloaded if that would leave less free space on its disk
+NOW = statuses.Status()  # what this validator is doing, for the status heartbeat (--status-url)
 
 
 class StateMismatch(Exception):
@@ -573,6 +579,7 @@ def weigh(chain, contract, state: State, current: dict, block: int, dry_run: boo
     if dry_run:
         log.info("dry run; would set weights %s", new)
     elif chain.can_set_weights():
+        before = NOW.set("setting_weights")
         try:
             chain.set_weights(new)
         except Exception as exc:  # a refused update must not stop the evaluations; the next weighing tries again
@@ -581,6 +588,7 @@ def weigh(chain, contract, state: State, current: dict, block: int, dry_run: boo
             state.weights = {str(uid): w for uid, w in new.items()}
             state.save()
             log.info("weights set: %s", new)
+        NOW.set(before)
     return new
 
 
@@ -589,6 +597,7 @@ def step(chain, hub, engine, contract, netuid: int, pool: list, state: State, wo
     """One pass: read new commitments, evaluate what is new in this round, updating weights after each evaluation."""
     block = chain.block()
     index = block // contract.round_blocks
+    NOW.resume(index)
     documents = benchmark.sample(pool, contract.documents_per_round, f"{contract.version}:{netuid}:{index}")
     inputs = fingerprint(contract, netuid, documents)
     if state.round != index or state.fingerprint != inputs:
@@ -596,7 +605,9 @@ def step(chain, hub, engine, contract, netuid: int, pool: list, state: State, wo
         state.start_round(index, inputs)
 
     if BASE not in state.results:
+        NOW.begin("baseline", None, len(documents))
         report = evaluate(engine, None, documents, contract)
+        NOW.end(report["final_score"], True, True)
         state.results[BASE] = {"score": report["final_score"], "categories": report["categories"], "error": None}
         state.save()
         log.info("base model scores %.4f on %d documents", report["final_score"], len(documents))
@@ -626,9 +637,11 @@ def step(chain, hub, engine, contract, netuid: int, pool: list, state: State, wo
         submission = Submission.parse(state.resolved[key]["commitment"])
         what = f"{'a ghost of ' if ghost else ''}{submission.repo}@{submission.revision[:12]}"
         log.info("evaluating %s", what)
+        NOW.begin("exam", hotkey, len(documents))
         try:
             result = score_package(submission, package, hub, engine, contract, documents, work_dir)
         except FetchError as exc:
+            NOW.end(None, False, False, 0)
             failed(state, key, what, exc, block, contract, "download")
             if exc.transient and not exc.local:
                 downloads.append(False)
@@ -639,6 +652,7 @@ def step(chain, hub, engine, contract, netuid: int, pool: list, state: State, wo
         except Exception as exc:  # whatever went wrong, one submission must not stop the pass
             # One hiccup on this machine must not be a package's result for the whole round: it waits, holding
             # back what ranks after it as any unscored submission does, and is tried again in the next passes.
+            NOW.end(None, False, False)
             failed_before = state.attempts.get(package.package, 0)
             state.attempts[package.package] = failed_before + 1
             kind = "evaluation failed" if isinstance(exc, EvaluationFailed) else "unexpected error"
@@ -653,6 +667,8 @@ def step(chain, hub, engine, contract, netuid: int, pool: list, state: State, wo
                 state.save()
                 continue
             result = {"score": None, "categories": None, "error": f"{kind}: {str(exc)[:300]}"}
+        else:
+            NOW.end(result["score"], True, result["error"] is None)
         state.downloads_ok = block
         downloads.append(True)
         state.retries.pop(key, None)
@@ -907,6 +923,7 @@ def examine_folder(engine, folder: Path | None, contract, exam, bar: float | Non
     first = set(exam.qualifier)
     scored, cut_off = examine(engine, folder, exam.subset(first), contract)
     scores = {d: r["score"] for d, r in scored.items()}
+    NOW.advance(len(scored))
     rest = [d for d in exam.documents if d.id not in first]
     mean = scoring.exam_mean(scores, exam.weights)
     whole = whole or bar is None or mean is None or mean >= bar - contract.qualifier_gap
@@ -933,6 +950,20 @@ def examine_package(engine, folder: Path | None, contract, exam, bar: float | No
         return {**nothing, "error": f"evaluation failed: {str(exc)[:300]}", "fault": None, "retry": True}
     runaway = penalties.runaway(outcome["cut_off"], outcome["documents"], contract)
     return {**outcome, "error": None, "fault": penalties.RUNAWAY if runaway else None, "retry": False}
+
+
+def examine_shown(kind: str, miner: str | None, engine, folder: Path | None, contract, exam, bar: float | None,
+                  whole: bool, sample) -> dict:
+    """examine_package, shown on the status heartbeat; the job there ends whatever happens. Its result goes out
+    without the score: a round's scores are published in its report, and nowhere before its report time."""
+    NOW.begin(kind, miner, len(exam.documents) if sample is None else len(sample))
+    try:
+        outcome = examine_package(engine, folder, contract, exam, bar, whole, sample)
+    except Exception:
+        NOW.end(None, False, False, 0)
+        raise
+    NOW.end(None, outcome["full"], outcome["error"] is None, outcome["documents"])
+    return outcome
 
 
 def run_exam(chain, hub, engine, contract, exam, rnd, state: State, files: RoundFiles, cache: Path, block: int,
@@ -999,7 +1030,7 @@ def run_exam(chain, hub, engine, contract, exam, rnd, state: State, files: Round
                 folder = copy_package(hub, submission, package, cache, contract)
                 state.exam["baseline_package"] = package.package
                 state.exam["baseline_resolved"] = {"named": dict(named), **dataclasses.asdict(package)}
-            outcome = examine_package(engine, folder, contract, exam, None, True, sample)
+            outcome = examine_shown("baseline", None, engine, folder, contract, exam, None, True, sample)
         except (FetchError, AdapterError) as exc:
             log.error("the contract's baseline cannot be used: %s; the round waits for it", exc)
             return False
@@ -1053,7 +1084,7 @@ def run_exam(chain, hub, engine, contract, exam, rnd, state: State, files: Round
             # until max_retry_blocks; it must not hold the round (and its report) back until the report time.
             state.downloads_ok = max(state.downloads_ok, block)
             downloads.append(True)
-            outcome = examine_package(engine, folder, contract, exam, bar(before), standing, sample)
+            outcome = examine_shown("exam", hotkey, engine, folder, contract, exam, bar(before), standing, sample)
         except (FetchError, AdapterError) as exc:
             lost = exc if isinstance(exc, FetchError) else FetchError(f"the kept copy is unusable: {exc}", local=True)
             failed(state, key, what, lost, block, contract, "download")
@@ -1277,6 +1308,7 @@ def send_weights(chain, state: State, dry_run: bool) -> dict[int, float]:
     if dry_run:
         log.info("dry run; would set weights %s", new)
     elif chain.can_set_weights():
+        before = NOW.set("setting_weights")
         try:
             chain.set_weights(new)
         except Exception as exc:  # a refused update must not stop the round; the next pass tries again
@@ -1285,6 +1317,7 @@ def send_weights(chain, state: State, dry_run: bool) -> dict[int, float]:
             state.weights = {str(uid): w for uid, w in new.items()}
             state.save()
             log.info("weights set: %s", new)
+        NOW.set(before)
     return new
 
 
@@ -1295,6 +1328,7 @@ def round_step(chain, hub, engine, contract, netuid: int, source, store, state: 
     stopped and started at any point of a round."""
     now, block = chain.time(), chain.block()
     rnd = rounds.of(contract, now)
+    NOW.resume(rnd.index)
     files, cache = RoundFiles(state.path.parent / "rounds"), state.path.parent / "packages"
     latest = current_submissions(chain, {n.hotkey: n for n in chain.neurons()})
     reads, tried, faults = [], set(), []
@@ -1346,9 +1380,11 @@ def round_step(chain, hub, engine, contract, netuid: int, source, store, state: 
         exam = source.load(rnd.index, contract)
     except exams.ExamNotReady:
         log.info("round %d: no exam here yet; the last weights stay", rnd.index)
+        NOW.set("waiting_for_exam")
         return send_weights(chain, state, dry_run)
     except exams.ExamError as exc:
         log.error("round %d: the exam is not usable: %s", rnd.index, exc)
+        NOW.set("waiting_for_exam")
         return send_weights(chain, state, dry_run)
     if contract.exam_anchor == "owner":
         if "anchor" not in state.exam:  # a round opened by a release that did not read the anchor yet
@@ -1365,6 +1401,7 @@ def round_step(chain, hub, engine, contract, netuid: int, source, store, state: 
             else:
                 log.error("round %d: the exam here (%s) is not the one the owner committed (%s); nothing is evaluated",
                           rnd.index, exam.digest[:12], state.exam["anchor"][:12])
+            NOW.set("waiting_for_exam" if state.exam["anchor"] is None else "error")
             return send_weights(chain, state, dry_run)
     if state.exam["digest"] != exam.digest:
         if state.exam["digest"] is not None:  # the exam's files changed under a round: start the round over
@@ -1380,12 +1417,16 @@ def round_step(chain, hub, engine, contract, netuid: int, source, store, state: 
         state.exam["digest"] = exam.digest
         state.save()
 
+    if NOW.state == "waiting_for_exam":
+        NOW.set("idle")  # the exam is here
     if not state.exam["reported"]:
         complete = run_exam(chain, hub, engine, contract, exam, rnd, state, files, cache, block, dry_run, audit, read)
         state.save()
         now = chain.time()
         if BASELINE in state.exam["outcomes"] and (complete or state.exam.get("out_of_time") or now >= rnd.report):
+            NOW.set("reporting")
             write_report(chain, state, contract, exam, files, dry_run)
+            NOW.set("idle")
     if state.exam["reported"] and not state.exam["published"] and now >= rnd.report:
         store.publish(rnd.index, chain.hotkey, (state.path.parent / "reports" / f"{rnd.index}.json").read_bytes())
         state.exam["published"] = True
@@ -1457,6 +1498,11 @@ def main(argv=None) -> int:
                                          "the validator then opens no wallet file")
     parser.add_argument("--check-endpoint", help="ws:// or wss:// address of a second node: contract-v2 rounds "
                                                  "use the chain's past only where both nodes agree on it")
+    parser.add_argument("--status-url", default=os.environ.get("PECUNIA_STATUS_URL"),
+                        help="send a status heartbeat signed by the hotkey to this address (https recommended: "
+                             "it is signed, not encrypted) every 30 seconds: the "
+                             "state, the evaluation under way and the last result (default: $PECUNIA_STATUS_URL; "
+                             "unset: none is sent)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     os.umask(0o077)  # what the validator writes is its own: state, scores, package copies, reports before publishing
@@ -1528,6 +1574,14 @@ def main(argv=None) -> int:
     if client:
         chain = signers.SignedChain(chain, client)
         log.info("signing through %s for %s; no wallet is opened here", args.signer, chain.hotkey)
+    if args.status_url:
+        try:
+            beat = statuses.Heartbeat(args.status_url, NOW, chain.hotkey, __version__, chain.sign_status)
+        except ValueError as exc:
+            parser.error(str(exc))
+        beat.start()
+        log.info("a status heartbeat goes to %s every %d seconds", statuses.host(args.status_url),
+                 statuses.INTERVAL)
     hub = LocalHub(Path(args.local_hub)) if args.local_hub else HfHub()
     if args.echo_engine:
         engine = source.engine if by_rounds else echo_engine(pool)
@@ -1553,6 +1607,7 @@ def main(argv=None) -> int:
             return 1
         except Exception:
             log.exception("validator pass failed")
+            NOW.set("error")
             if args.once:
                 return 1
         if args.once:

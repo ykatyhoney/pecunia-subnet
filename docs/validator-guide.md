@@ -61,6 +61,7 @@ python neurons/validator.py --netuid N --wallet.name validator --wallet.hotkey d
 | `--dry-run` | off | Evaluate, but don't set weights |
 | `--signer` | none | Unix socket of a signer process (`neurons/signer.py`) that holds the hotkey; the validator then opens no wallet file (section 9) |
 | `--check-endpoint` | none | A second node: contract-v2 rounds use the chain's past (the deadline snapshot, report hashes) only where both nodes agree |
+| `--status-url` | `$PECUNIA_STATUS_URL`, else none | Address of a status service that gets a heartbeat signed by the hotkey every 30 seconds (section 7); use https, since a heartbeat is signed but not encrypted |
 | `--contract` | `contract.json` | Round contract |
 
 ## 5. What a pass does
@@ -89,6 +90,7 @@ Problems caused by the miner (repo private or gone, hash mismatch, oversized fil
 
 - **Run it under a process manager** (systemd, pm2) that restarts it. If the inference engine fails, the validator exits with code 1, and the restart gives it a fresh engine.
 - **Logs:** a line per commitment read, per evaluation, per submission that scores nothing for the round and why, and per weight update, with aggregate scores and error messages. They carry no document content, but a missing page or OCR file is named by its path, which contains the document id, and failed evaluations log a traceback: keep logs as private as the pool.
+- **Status heartbeat:** with `--status-url` (or `PECUNIA_STATUS_URL`) the validator sends a heartbeat to that address every 30 seconds and soon after its state changes. It holds the hotkey, the time, the round, the state (`idle`, `waiting_for_exam`, `evaluating`, `confirming`, `reporting`, `setting_weights` or `error`), the code's version, the evaluation under way (whose submission, documents done of how many, when it should end) and the last one's result (in contract-v2 rounds without its score, which the round's report publishes). It is made of fixed words, integers and hotkeys only, and signed by the hotkey after the prefix `pecunia-status-v1:` (`pecunia/status.py`). A heartbeat that fails is logged once and replaced by the next; it never slows the validator, and while the signer is setting weights a heartbeat waits for it at most 5 seconds.
 - **Upgrades:** weight updates carry the code's `VERSION_KEY`. When the subnet owner raises the chain's `weights_version`, older validators can no longer set weights, so upgrade.
 
 ## 8. Security
@@ -111,8 +113,8 @@ What is up to you:
    python neurons/validator.py --signer /run/pecunia/signer.sock --netuid N --benchmark ... --model-dir ...
    ```
 
-   The signer sets weights and commits report hashes and nothing else (it would also accept an exam digest, which validators honour only from the owner's hotkey; `scripts/commit_exam.py` signs those with the owner's wallet directly). A flaw in the engine can then at worst set wrong weights while it lasts; it cannot take the key.
-2. **Contain the validator.** Run it in a container or under a systemd unit with no other network than the chain node and Hugging Face, a read-only base model and code, and write access to `--state-dir` only: for example `ProtectSystem=strict`, `ReadWritePaths=<state-dir>`, `PrivateTmp=yes`, `NoNewPrivileges=yes`. Never as root: it warns if it is.
+   The signer sets weights, commits report hashes and signs status heartbeats, and nothing else (it would also accept an exam digest, which validators honour only from the owner's hotkey; `scripts/commit_exam.py` signs those with the owner's wallet directly). A flaw in the engine can then at worst set wrong weights while it lasts; it cannot take the key.
+2. **Contain the validator.** Run it in a container or under a systemd unit with no other network than the chain node, Hugging Face and, with `--status-url`, the status service, a read-only base model and code, and write access to `--state-dir` only: for example `ProtectSystem=strict`, `ReadWritePaths=<state-dir>`, `PrivateTmp=yes`, `NoNewPrivileges=yes`. Never as root: it warns if it is.
 3. **Never put the coldkey on this machine.** Only the hotkey is needed, and with a signer only the signer has it.
 4. **Use a node you trust**, `--chain-endpoint` your own, and `--check-endpoint` a second one run by someone else: a node that lied about the past could move a round's deadline or hide reports.
 

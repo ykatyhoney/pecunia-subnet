@@ -6,6 +6,7 @@ state in a JSON file, for tests and dry runs without a chain.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -13,7 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
 
-from . import VERSION_KEY
+from . import VERSION_KEY, status as statuses
 
 log = logging.getLogger(__name__)
 BLOCK_SECONDS = 12  # the chain's target block time: only used to guess where to start a search
@@ -46,6 +47,7 @@ class Chain(Protocol):
     def commit(self, data: str) -> None: ...
     def can_set_weights(self) -> bool: ...
     def set_weights(self, weights: dict[int, float]) -> None: ...
+    def sign_status(self, body: dict) -> str: ...               # the hotkey's signature of a status heartbeat
     # contract-v2: rounds follow the chain's clock, and a round's entries are read as they stood at its deadline.
     def time(self) -> int: ...                                  # unix seconds of the latest block
     def timestamp(self, block: int) -> int: ...                 # unix seconds of that block
@@ -209,6 +211,13 @@ class BittensorChain:
         self.bt.set_weights(self.netuid, weights, wallet=self.wallet, version_key=VERSION_KEY,
                             network=self.network, retries=2)
 
+    def sign_status(self, body: dict) -> str:
+        """The hotkey's signature of a status heartbeat (pecunia/status.py), and of nothing else."""
+        self._signing()
+        if not statuses.check(body) or body["hotkey"] != self.hotkey:
+            raise ValueError("only a status heartbeat of this hotkey is signed")
+        return "0x" + bytes(self.wallet.hotkey.sign(statuses.message(body))).hex()
+
 
 class FakeChain:
     """A chain kept in a JSON file: {"block", "neurons", "commitments", "owner_uid", "weights", "weights_block"}, and
@@ -283,6 +292,12 @@ class FakeChain:
         self.data["weights_block"] = self.block()
         self.save()
 
+    def sign_status(self, body: dict) -> str:
+        """Stands in for the hotkey's signature of a status heartbeat: 64 bytes that depend on the body."""
+        if not statuses.check(body) or body["hotkey"] != self.hotkey:
+            raise ValueError("only a status heartbeat of this hotkey is signed")
+        return "0x" + hashlib.sha512(statuses.message(body)).hexdigest()
+
 
 class ChainMismatch(RuntimeError):
     """Two nodes of the same network disagree about the chain's past: one of them is wrong, or lying."""
@@ -301,7 +316,7 @@ class CheckedChain:
         self.primary, self.second = primary, second
         self.hotkey = primary.hotkey
 
-    def __getattr__(self, name):  # block, neurons, commitments, owner_uid(s), commit, can_set_weights, set_weights, time
+    def __getattr__(self, name):  # block, neurons, commitments, owner_uid(s), the writes and signatures, time
         return getattr(self.primary, name)
 
     def _same(self, what: str, mine, theirs):

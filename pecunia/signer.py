@@ -4,7 +4,7 @@ A validator downloads and parses files strangers send it, and hands them to a la
 anywhere in that path would give an attacker what the process can reach; if that includes the hotkey, the
 attacker can set the subnet's weights for as long as the key is valid, from anywhere. So the key can live in a
 separate, small process, the signer, run as another user. The validator reaches it over a Unix socket and can
-ask for four things only:
+ask for five things only:
 
   {"op": "hotkey"}                                 the hotkey's ss58 address
   {"op": "can_set_weights"}                        whether the chain's rate limit allows weights now
@@ -12,10 +12,13 @@ ask for four things only:
   {"op": "commit", "data": "<text>"}               only a report hash ("report:<round>:<sha256>") or an exam
                                                    digest ("exam:<round>:<sha256>"); validators honour an exam
                                                    digest only from the owner's hotkey
+  {"op": "status", "body": {...}}                  the signature of a status heartbeat of this hotkey: only a
+                                                   body that pecunia/status.py's check() accepts, signed after
+                                                   its fixed prefix
 
 One JSON object per connection, one JSON reply: {"ok": true, "result": ...} or {"ok": false, "error": "..."}.
 A compromised validator can still ask for wrong weights while it is compromised, but it cannot take the key with
-it, sign anything else, or commit something that is not a report or an exam.
+it, sign anything but a heartbeat, or commit something that is not a report or an exam.
 """
 from __future__ import annotations
 
@@ -27,13 +30,14 @@ import socket
 import socketserver
 from pathlib import Path
 
-from . import exam as exams, report as reports
+from . import exam as exams, report as reports, status
 
 log = logging.getLogger(__name__)
 MAX_REQUEST_BYTES = 1 << 20
 MAX_UIDS = 4096
 TIMEOUT = 30          # seconds a client may take to send its request
 REPLY_SECONDS = 600   # how long a client waits for a reply: setting weights waits for inclusion in a block
+STATUS_SECONDS = 5    # but not for a heartbeat's signature: while weights are set, the next heartbeat tries again
 
 
 class SignerError(RuntimeError):
@@ -83,6 +87,11 @@ def handle(chain, request) -> dict:
             chain.commit(request["data"])
             log.info("committed %s", request["data"])
             return {"ok": True, "result": None}
+        if op == "status":  # every 30 seconds: not logged
+            body = request.get("body")
+            if not status.check(body) or body.get("hotkey") != chain.hotkey:
+                raise SignerError("only a status heartbeat of this hotkey may be signed")
+            return {"ok": True, "result": chain.sign_status(body)}
         raise SignerError(f"unknown request {str(op)[:40]!r}")
     except SignerError as exc:
         log.warning("refused a request: %s", exc)
@@ -128,10 +137,10 @@ class Client:
     def __init__(self, path: Path):
         self.path = str(path)
 
-    def call(self, op: str, **fields):
+    def call(self, op: str, timeout: float = REPLY_SECONDS, **fields):
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-                connection.settimeout(REPLY_SECONDS)
+                connection.settimeout(timeout)
                 connection.connect(self.path)
                 connection.sendall(json.dumps({"op": op, **fields}).encode() + b"\n")
                 data = b""
@@ -171,3 +180,6 @@ class SignedChain:
 
     def commit(self, data: str) -> None:
         self.client.call("commit", data=data)
+
+    def sign_status(self, body: dict) -> str:
+        return self.client.call("status", timeout=STATUS_SECONDS, body=body)

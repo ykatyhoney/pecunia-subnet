@@ -1,4 +1,4 @@
-"""Pecunia signer: hold the validator's hotkey, and set weights and commit report hashes for it over a socket.
+"""Pecunia signer: hold the validator's hotkey; set weights, commit report hashes and sign heartbeats over a socket.
 
 Run it as its own user, the only one that can read the wallet, and the validator as another user that can reach
 the socket (pecunia/signer.py says what may be asked; docs/validator-guide.md, Security, shows a setup):

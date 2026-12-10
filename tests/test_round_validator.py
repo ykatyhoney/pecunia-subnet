@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pecunia import exam as exams, penalties, report as reports
+from pecunia import status, exam as exams, penalties, report as reports
 from pecunia.adapter import sha256_file
 from pecunia.chain import FakeChain, Neuron
 from pecunia.commitment import Submission
@@ -1319,3 +1319,55 @@ def test_a_download_that_keeps_failing_does_not_hold_the_report_back(world):
     for block in range(1010, 1400, 40):
         run(w, block, contract=quick, hub=hub)
     assert w.state.exam["reported"]                     # bob scores nothing this round once max_retry_blocks passed
+
+
+class Watched(status.Status):
+    """A status that notes every evaluation begun and every state set."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def begin(self, kind, miner, documents):
+        self.seen.append((kind, miner, documents))
+        super().begin(kind, miner, documents)
+
+    def set(self, state=None, round_index=None):
+        if state is not None:
+            self.seen.append(state)
+        return super().set(state, round_index)
+
+
+def test_the_status_ends_an_evaluation_that_raises(world, monkeypatch):
+    w = world
+    submit(w, "alice", "alice/adapter", make_adapter(w.tmp / "a", fill=1), 100)
+    exam = exam_for(w, 1)
+    now = Watched()
+    monkeypatch.setattr(validator, "NOW", now)
+    real = validator.examine_package
+
+    def lost(engine, folder, *rest):
+        if folder is not None and fill_of(folder) == 1:
+            raise FetchError("the kept copy vanished", local=True)
+        return real(engine, folder, *rest)
+    monkeypatch.setattr(validator, "examine_package", lost)
+    run(w, 1500)
+    assert ("exam", "alice", len(exam.documents)) in now.seen
+    assert now.job is None and now.last["miner"] == "alice" and now.last["ok"] is False
+
+
+def test_the_status_follows_the_round(world, monkeypatch):
+    w = world
+    submit(w, "alice", "alice/adapter", make_adapter(w.tmp / "a", fill=1), 100)
+    exam = exam_for(w, 1)
+    now = Watched()
+    monkeypatch.setattr(validator, "NOW", now)
+    assert run(w, 1500) == {1: 1.0}
+    documents = len(exam.documents)
+    assert now.seen[:2] == [("baseline", None, documents), ("exam", "alice", documents)]
+    assert now.seen.index("reporting") < now.seen.index("setting_weights")
+    assert now.state == "idle" and now.round == 1
+    assert now.last == {"round": 1, "kind": "exam", "miner": "alice", "score_micro": None, "full": True,
+                        "ok": True, "finished_at": now.last["finished_at"]}   # the report publishes the score
+    assert run(w, 2500) == {1: 1.0}   # round 2 has no exam on this machine
+    assert now.state == "waiting_for_exam"

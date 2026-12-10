@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pecunia import benchmark, weights
+from pecunia import benchmark, status, weights
 from pecunia.adapter import sha256_file
 from pecunia.chain import FakeChain, Neuron
 from pecunia.commitment import Submission
@@ -1073,3 +1073,33 @@ def test_a_download_that_would_fill_the_disk_is_refused(world, monkeypatch, capl
     assert "free some space" in caplog.text and state.failures == {}      # said loudly, and nobody is blamed
     monkeypatch.undo()
     assert run(tmp_path, chain_path, hub, engine(pool), pool, state, 900) == {1: 1.0}
+
+
+class Watched(status.Status):
+    """A status that notes every evaluation begun and every state set."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def begin(self, kind, miner, documents):
+        self.seen.append((kind, miner, documents))
+        super().begin(kind, miner, documents)
+
+    def set(self, state=None, round_index=None):
+        if state is not None:
+            self.seen.append(state)
+        return super().set(state, round_index)
+
+
+def test_the_status_follows_the_pass(world, monkeypatch):
+    tmp_path, chain_path, hub, pool = world
+    submit(chain_path, hub, "alice", "alice/adapter", make_adapter(tmp_path / "good", fill=1), 100)
+    now = Watched()
+    monkeypatch.setattr(validator, "NOW", now)
+    state = validator.State(tmp_path / "state.json")
+    assert run(tmp_path, chain_path, hub, engine(pool), pool, state, 1200) == {1: 1.0}
+    assert now.seen[:3] == [("baseline", None, len(pool)), ("exam", "alice", len(pool)), "setting_weights"]
+    assert now.state == "idle" and now.job is None and now.round == 1
+    assert now.last["kind"] == "exam" and now.last["miner"] == "alice" and now.last["ok"] and now.last["full"]
+    assert now.last["score_micro"] > 0
