@@ -42,6 +42,7 @@ class Chain(Protocol):
     def neurons(self) -> list[Neuron]: ...
     def commitments(self) -> list[Commitment]: ...
     def owner_uid(self) -> int | None: ...
+    def owner_uids(self) -> set[int]: ...                       # the owner hotkey's uid and those on the owner's coldkey
     def commit(self, data: str) -> None: ...
     def can_set_weights(self) -> bool: ...
     def set_weights(self, weights: dict[int, float]) -> None: ...
@@ -110,6 +111,13 @@ class BittensorChain:
         metagraph = self.metagraph()
         owner = metagraph.by_hotkey(metagraph.owner_hotkey)
         return owner.uid if owner is not None else None
+
+    def owner_uids(self) -> set[int]:
+        """The uids the chain counts as the subnet owner's: the owner hotkey's, and every uid whose hotkey belongs to
+        the owner's coldkey."""
+        metagraph = self.metagraph()
+        return {n.uid for n in metagraph.neurons
+                if n.hotkey == metagraph.owner_hotkey or n.coldkey == metagraph.owner_coldkey}
 
     def time(self) -> int:
         return int(self._call(lambda client: client.timestamp()).timestamp())
@@ -203,7 +211,8 @@ class BittensorChain:
 
 
 class FakeChain:
-    """A chain kept in a JSON file: {"block", "neurons", "commitments", "owner_uid", "weights", "weights_block"}.
+    """A chain kept in a JSON file: {"block", "neurons", "commitments", "owner_uid", "weights", "weights_block"}, and
+    optionally "owner_coldkey_uids": the other uids whose hotkeys belong to the owner's coldkey.
 
     For contract-v2 it also keeps a clock and a past: block b has the timestamp "genesis" + b x "block_seconds"
     (0 and 12 unless the file says otherwise), and "history" lists every commitment made through commit(), so
@@ -233,6 +242,10 @@ class FakeChain:
 
     def owner_uid(self) -> int | None:
         return self.data.get("owner_uid")
+
+    def owner_uids(self) -> set[int]:
+        owner = self.data.get("owner_uid")
+        return set(self.data.get("owner_coldkey_uids", [])) | ({owner} if owner is not None else set())
 
     def commit(self, data: str) -> None:
         self.data["commitments"][self.hotkey] = {"data": data, "block": self.block()}
@@ -288,7 +301,7 @@ class CheckedChain:
         self.primary, self.second = primary, second
         self.hotkey = primary.hotkey
 
-    def __getattr__(self, name):  # block, neurons, commitments, owner_uid, commit, can_set_weights, set_weights, time
+    def __getattr__(self, name):  # block, neurons, commitments, owner_uid(s), commit, can_set_weights, set_weights, time
         return getattr(self.primary, name)
 
     def _same(self, what: str, mine, theirs):

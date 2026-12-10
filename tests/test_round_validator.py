@@ -243,7 +243,7 @@ def test_a_package_that_breaks_the_contract_earns_a_strike_and_a_cooldown(world)
     chain.commit(Submission.of("dave/bad", revision, sha256_file(bad / "adapter_model.safetensors"), "dave").encode())
     exam_for(w, 1, strict)
     hub = Counting(w.hub.root)
-    assert run(w, 1500, contract=strict, hub=hub) == {OWNER_UID: 1.0}   # nothing beats the base model: all is burned
+    assert run(w, 1500, contract=strict, hub=hub) == {}   # nothing beats the base model: no weights
     assert any(k.startswith("dave|") and "may not be adapted" in v for k, v in w.state.failures.items())
     assert w.state.strikes == {"dave": [[1, penalties.PACKAGE]]} and w.state.cooldowns == {"dave": 3}
     run(w, 1600, contract=strict, hub=hub)
@@ -253,7 +253,7 @@ def test_a_package_that_breaks_the_contract_earns_a_strike_and_a_cooldown(world)
     calls = []
     run(w, 1990, engine(calls=calls), contract=strict)               # read in time for round 2
     exam_for(w, 2, strict)
-    assert run(w, 2500, engine(calls=calls), contract=strict) == {OWNER_UID: 1.0}
+    assert run(w, 2500, engine(calls=calls), contract=strict) == {}
     assert 4 not in {fill for fill, _ in calls}                      # dave sits round 2 out
     exam_for(w, 3, strict)
     assert run(w, 3500, engine(calls=calls), contract=strict) == {4: 1.0}  # and is back in round 3
@@ -466,16 +466,14 @@ def test_the_reference_can_be_an_adapter_the_contract_names(world):
     assert sum(1 for fill, _ in calls if fill == 9) == len(exam.documents)
 
 
-def test_unearned_weight_is_burned_only_while_the_switch_is_on(world):
+def test_the_subnet_owners_uids_are_never_weighted(world):
     w = world
+    at(w.chain, 0, owner_coldkey_uids=[2])
     submit(w, "alice", "alice/adapter", make_adapter(w.tmp / "a", fill=1), 100)
+    submit(w, "bob", "bob/better", make_adapter(w.tmp / "b", fill=2), 200)    # a uid on the owner's coldkey
     exam_for(w, 1)
-    dear = dataclasses.replace(V2, full_payout_credit=1000.0)   # no gain is ever enough to pay out everything
-    paid = run(w, 1500, contract=dear)
-    assert set(paid) == {1, OWNER_UID} and paid[1] == pytest.approx(verdict(w, "alice")["credit"] / 1000.0)
-    assert sum(paid.values()) == pytest.approx(1.0)
-    w.state.settled_round = None                                # settle the same round again, without burning
-    assert run(w, 1510, contract=dataclasses.replace(dear, burn_unearned=False)) == {1: 1.0}
+    assert run(w, 1500, engine(by_fill({1: 2, 2: 0}))) == {1: 1.0}
+    assert verdict(w, "bob")["record"] and w.state.settled == {"alice": 1.0}
 
 
 def test_an_auditing_validator_runs_a_part_of_the_exam(world):
@@ -570,7 +568,7 @@ def test_a_read_that_fails_for_no_fault_of_the_miner_is_tried_again(world):
     hub = Odd(w.hub.root)
     for r in (1, 2):
         exam_for(w, r)
-    assert run(w, 1500, hub=hub) == {OWNER_UID: 1.0}
+    assert run(w, 1500, hub=hub) == {}
     assert w.state.strikes == {} and not w.state.failures   # no strike, and nothing that lasts
     hub.broken = False
     run(w, 1600, hub=hub)                                   # read on the next pass, in time for round 2
@@ -721,7 +719,7 @@ def test_an_evaluation_that_keeps_failing_scores_nothing_but_is_no_strike(world,
     run(w, 1100, EchoEngine(answer))
     run(w, 1110, EchoEngine(answer))
     assert "evaluation failed" in w.state.exam["outcomes"][package_of(w, "alice")]["error"]
-    assert run(w, 1500, EchoEngine(answer)) == {OWNER_UID: 1.0} and w.state.strikes == {} and not w.state.failures
+    assert run(w, 1500, EchoEngine(answer)) == {} and w.state.strikes == {} and not w.state.failures
 
 
 def test_an_adapter_the_engine_cannot_load_is_struck_once_and_not_run_again(world):
@@ -739,7 +737,7 @@ def test_an_adapter_the_engine_cannot_load_is_struck_once_and_not_run_again(worl
                 raise AdapterRejected("the engine could not load the adapter: bad tensor")
             return super().run(adapter_dir, requests)
     eng = Refusing(lambda adapter_dir, request: "{}")
-    assert run(w, 1500, eng) == {OWNER_UID: 1.0}
+    assert run(w, 1500, eng) == {}
     assert w.state.strikes == {"dave": [[1, penalties.REJECTED]]}
     run(w, 2500, eng)
     assert len(loads) == 1 and w.state.strikes == {"dave": [[1, penalties.REJECTED]]}   # out until dave commits again
@@ -780,7 +778,7 @@ def test_an_unproven_front_that_is_not_scored_does_not_stand_in_the_way(world, m
                                       "supplier": dict.fromkeys(gt["supplier"]), "customer": dict.fromkeys(gt["customer"])}
         return json.dumps(gt)
     exam_for(w, 1)
-    assert run(w, 1500, EchoEngine(answer)) == {OWNER_UID: 1.0}
+    assert run(w, 1500, EchoEngine(answer)) == {}
     assert verdict(w, "alice")["delta"] > 0 and not verdict(w, "alice")["record"]    # the front, unproven
     submit(w, "bob", "bob/better", make_adapter(w.tmp / "b", fill=2), 1600)
     run(w, 1990, EchoEngine(answer))
@@ -914,7 +912,7 @@ def test_a_departed_record_still_raises_the_bar(world):
     chain.data["neurons"] = [n for n in chain.data["neurons"] if n["hotkey"] != "alice"]   # alice leaves the subnet
     chain.save()
     exam_for(w, 2)
-    assert run(w, 2500, answers) == {OWNER_UID: 1.0}     # her record is paid to no one, and bob is still behind it
+    assert run(w, 2500, answers) == {}     # her record is paid to no one, and bob is still behind it
     assert len(w.state.ghosts) == 1 and not verdict(w, "bob")["record"]
     assert verdict(w, "bob")["front"] == package_of(w, "alice")
 

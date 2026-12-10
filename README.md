@@ -95,7 +95,7 @@ python neurons/miner.py status --network test --netuid 661 --wallet.name miner -
 
 - Use a new Hugging Face repo for every upload. Put the write token in `HF_TOKEN`.
 - `submit` uploads to a private repo, commits on chain, then makes the repo public. It must be public within `publish_grace_blocks` (25 blocks, about 5 minutes) of the commitment, or validators cannot read it.
-- **What pays:** a submission is a record only if it beats the base model and every earlier submission by more than `first_mover_margin` (0.005). Each record is paid its improvement over the best score before it. Copies of someone else's weights, even nudged ones, are not paid. If nothing beats the base model, all weight goes to the owner's uid and is burned. Full rules: [docs/submission-contract.md](docs/submission-contract.md) §6.
+- **What pays:** a submission is a record only if it beats the base model and every earlier submission by more than `first_mover_margin` (0.005). Each record is paid its improvement over the best score before it. Copies of someone else's weights, even nudged ones, are not paid. If nothing beats the base model, the last paid weights stay in force; with none, the validator sets no weights. No weight is ever set on the subnet owner's uids. Full rules: [docs/submission-contract.md](docs/submission-contract.md) §6.
 - Each hotkey is evaluated at most `max_evaluations_per_hotkey` (3) times per round (`round_blocks`, 7,200 blocks, about a day). Re-commit only for a new adapter: every commitment resets its block.
 
 ## Validator

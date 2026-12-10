@@ -78,7 +78,7 @@ def test_an_unpaid_record_raises_the_bar_and_is_paid_to_no_one():
     history = [rnd(baseline=[0.5] * 20, good=[0.8] * 20, nudged=[0.8] * 20)]
     verdicts = rank([entry("gone", 100, "good", uid=None), entry("bob", 200, "nudged")], "baseline", history, C)
     assert [v.record for v in verdicts] == [True, False]
-    assert payout([(v.entry.uid, v.credit, 0) for v in verdicts if v.record], C) == ({}, 1.0)
+    assert payout([(v.entry.uid, v.credit, 0) for v in verdicts if v.record], C) == {}
 
 
 def test_a_staircase_earns_what_its_best_model_earns():
@@ -128,24 +128,17 @@ def test_freshness_halves_down_to_the_floor():
     assert freshness(-3, C) == 1.0
 
 
-def test_without_burning_records_share_everything():
-    plain = dataclasses.replace(C, burn_unearned=False)
-    weights, burned = payout([(1, 0.3, 0), (2, 0.1, 14), (None, 5.0, 0)], plain)
-    assert burned == 0.0 and weights == pytest.approx({1: 0.3 / 0.35, 2: 0.05 / 0.35})
-    assert payout([(1, 0.001, 500)], plain) == ({1: 1.0}, 0.0)  # one old record still takes it all
+def test_paid_records_share_all_of_the_miner_weight():
+    weights = payout([(1, 0.3, 0), (2, 0.1, 14), (None, 5.0, 0)], C)
+    assert weights == pytest.approx({1: 0.3 / 0.35, 2: 0.05 / 0.35})
+    assert payout([(1, 0.001, 500)], C) == {1: 1.0}                            # one old record still takes it all
+    assert payout([(1, 0.1, 0), (2, 0.1, 28)], C) == pytest.approx({1: 0.8, 2: 0.2})   # fresh progress earns most
+    assert payout([(1, 0.1, 0), (1, 0.05, 0)], C) == pytest.approx({1: 1.0})            # one hotkey, two records
 
 
-def test_with_burning_only_recent_progress_is_paid_in_full():
-    weights, burned = payout([(1, 0.3, 0), (2, 0.1, 14)], C)   # 0.35 of credit x freshness: more than 0.25
-    assert burned == pytest.approx(0.0) and sum(weights.values()) == pytest.approx(1.0)
-    weights, burned = payout([(1, 0.3, 60), (2, 0.1, 60)], C)  # both at the floor: 0.08 of 0.25
-    assert burned == pytest.approx(1 - 0.08 / 0.25) and weights == pytest.approx({1: 0.24, 2: 0.08})
-    assert payout([(1, 0.1, 0), (1, 0.05, 0)], C)[0] == pytest.approx({1: 0.6})  # one hotkey, two records
-
-
-def test_no_paid_record_burns_everything():
-    assert payout([], C) == ({}, 1.0)
-    assert payout([(None, 0.5, 0)], dataclasses.replace(C, burn_unearned=False)) == ({}, 1.0)
+def test_no_paid_record_pays_no_one():
+    assert payout([], C) == {}
+    assert payout([(None, 0.5, 0)], C) == {}
 
 
 def test_equal_skill_variants_rarely_become_records():

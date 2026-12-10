@@ -140,19 +140,12 @@ def freshness(age: int, contract) -> float:
     return max(contract.credit_floor, 0.5 ** (max(age, 0) / contract.credit_half_life))
 
 
-def payout(records: list[tuple[int | None, float, int]], contract) -> tuple[dict[int, float], float]:
-    """(uid -> weight, burned share) for (uid, credit, age in rounds) records.
-
-    Paid records (uid not None) share the miner weight in proportion to credit x freshness. With
-    contract.burn_unearned they share only min(1, sum / contract.full_payout_credit) of it and the rest is
-    burned; without it they share everything. With no paid record everything is burned.
-    """
+def payout(records: list[tuple[int | None, float, int]], contract) -> dict[int, float]:
+    """uid -> weight for (uid, credit, age in rounds) records: the paid records (uid not None) share all of the
+    miner weight in proportion to credit x freshness. Empty when no record is paid."""
     raw: dict[int, float] = {}
     for uid, credit, age in records:
         if uid is not None and credit > 0:
             raw[uid] = raw.get(uid, 0.0) + credit * freshness(age, contract)
     total = sum(raw.values())
-    if total <= 0:
-        return {}, 1.0
-    share = min(1.0, total / contract.full_payout_credit) if contract.burn_unearned else 1.0
-    return {uid: share * value / total for uid, value in raw.items()}, 1.0 - share
+    return {uid: value / total for uid, value in raw.items()} if total > 0 else {}

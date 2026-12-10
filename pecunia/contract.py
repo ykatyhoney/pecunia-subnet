@@ -98,8 +98,6 @@ class ContractV2:
     record_confidence: float        # in standard errors: 2.33 is 99% one-sided
     credit_half_life: int           # rounds after which a record's credit counts half
     credit_floor: float             # the least a credit ever counts, as a share of itself
-    burn_unearned: bool             # pay records only for recent progress and burn the rest
-    full_payout_credit: float       # with burn_unearned: the sum of credit x freshness that pays out everything
     # Penalties.
     strike_rounds: int              # strikes older than this many rounds are forgotten
     strikes_for_cooldown: int       # this many strikes inside that window start a cooldown
@@ -144,8 +142,8 @@ def check_v2(contract: ContractV2, path="contract") -> None:
         problems.append('exam_anchor must be "owner" or null')
     if contract.evidence_rounds < 1 or contract.credit_half_life < 1 or contract.qualifier_documents < 2:
         problems.append("evidence_rounds and credit_half_life must be at least 1, qualifier_documents at least 2")
-    if not 0 <= contract.credit_floor <= 1 or contract.full_payout_credit <= 0:
-        problems.append("credit_floor must be from 0 to 1 and full_payout_credit above 0")
+    if not 0 <= contract.credit_floor <= 1:
+        problems.append("credit_floor must be from 0 to 1")
     if contract.strikes_for_cooldown < 1 or contract.cooldown_rounds < 0 or contract.strike_rounds < 1:
         problems.append("strikes_for_cooldown and strike_rounds must be at least 1, cooldown_rounds at least 0")
     if not 0 < contract.runaway_share <= 1 or not 0 < contract.audit_share <= 1:

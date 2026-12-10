@@ -167,10 +167,11 @@ def test_an_adapter_that_breaks_the_contract_scores_nothing(world):
     revision = hub.upload(bad, "dave/bad")
     chain.commit(Submission.of("dave/bad", revision, sha256_file(bad / "adapter_model.safetensors"), "dave").encode())
     state = validator.State(tmp_path / "state.json")
-    assert run(tmp_path, chain_path, hub, engine(pool), pool, state, 500) == {}  # owner unknown: no weights
+    assert run(tmp_path, chain_path, hub, engine(pool), pool, state, 500) == {}  # nothing beats the base: no weights
     result = outcome(state, chain_path, "dave")
     assert result["score"] is None and "may not be adapted" in result["error"]
-    assert run(tmp_path, chain_path, hub, engine(pool), pool, state, 510, owner_uid=4) == {4: 1.0}  # nothing beats the base
+    assert run(tmp_path, chain_path, hub, engine(pool), pool, state, 510, owner_uid=4) == {}  # none on the owner's uid
+    assert FakeChain(chain_path).data["weights"] == {}
 
 
 def test_a_replayed_commitment_earns_nothing(world):
@@ -419,8 +420,8 @@ def test_a_departed_record_still_raises_the_bar(world):
     submit(chain_path, hub, "carol", "carol/x", make_adapter(tmp_path / "c", fill=3), 150)  # a nudged copy
     assert run(tmp_path, chain_path, hub, eng, pool, state, 200) == {1: 1.0}
     deregister(chain_path, "alice")
-    assert run(tmp_path, chain_path, hub, eng, pool, state, 300) == {4: 1.0}  # x stays, unpaid: carol never beat it
-    assert run(tmp_path, chain_path, hub, eng, pool, state, 1100) == {4: 1.0}
+    assert run(tmp_path, chain_path, hub, eng, pool, state, 300) == {}  # x stays, unpaid: carol never beat it
+    assert run(tmp_path, chain_path, hub, eng, pool, state, 1100) == {}
 
 
 def test_a_capped_commitment_still_owns_its_weights(world):
@@ -460,10 +461,10 @@ def test_a_pending_retry_holds_back_later_submissions(world):
     flaky = Flaky(hub.root)
     flaky.down = {"alice/adapter"}
     eng, state = engine(pool, by_fill({1: 0, 2: 1})), validator.State(tmp_path / "state.json")
-    at(chain_path, 0, owner_uid=4)  # so a burn would show
+    at(chain_path, 0, owner_uid=4)  # so weight on the owner's uid would show
     submit(chain_path, hub, "alice", "alice/adapter", make_adapter(tmp_path / "a", fill=1), 100)
     submit(chain_path, hub, "bob", "bob/adapter", make_adapter(tmp_path / "b", fill=2), 110)
-    assert run(tmp_path, chain_path, flaky, eng, pool, state, 200) == {}  # bob may not be a record: wait, no burn
+    assert run(tmp_path, chain_path, flaky, eng, pool, state, 200) == {}  # bob may not be a record: wait
     assert FakeChain(chain_path).data["weights"] == {}
     flaky.down = set()
     assert run(tmp_path, chain_path, flaky, eng, pool, state, 210) == {1: 1.0}
@@ -882,8 +883,21 @@ def test_a_copy_is_not_paid_when_the_owner_of_the_weights_has_left(world):
     assert run(tmp_path, chain_path, hub, eng, pool, state, 200) == {1: 1.0}
     deregister(chain_path, "alice")                                  # her record stays as a ghost, unpaid
     submit(chain_path, hub, "carol", "carol/n", make_adapter(tmp_path / "n", fill=3), 300)   # a nudged copy
-    assert run(tmp_path, chain_path, hub, eng, pool, state, 400) == {4: 1.0}     # nobody beat it: all burned
-    assert run(tmp_path, chain_path, hub, eng, pool, state, 1100) == {4: 1.0}
+    assert run(tmp_path, chain_path, hub, eng, pool, state, 400) == {}     # nobody beat it, and copies are not paid
+    assert run(tmp_path, chain_path, hub, eng, pool, state, 1100) == {}
+
+
+def test_the_subnet_owners_uids_are_never_weighted(world):
+    tmp_path, chain_path, hub, pool = world
+    eng, state = engine(pool, by_fill({1: 0, 2: 1, 3: 2})), validator.State(tmp_path / "state.json")
+    at(chain_path, 0, owner_uid=4, owner_coldkey_uids=[3])
+    submit(chain_path, hub, "carol", "carol/c", make_adapter(tmp_path / "c", fill=3), 100)  # a uid on the owner's coldkey
+    submit(chain_path, hub, "bob", "bob/b", make_adapter(tmp_path / "b", fill=2), 150)
+    submit(chain_path, hub, "dave", "dave/d", make_adapter(tmp_path / "d", fill=1), 200)    # the owner's hotkey, best
+    assert run(tmp_path, chain_path, hub, eng, pool, state, 300) == {2: 1.0}  # their records raise the bar, unpaid
+    assert len(state.records) == 3 and state.settled == {"bob": 1.0}
+    deregister(chain_path, "bob")
+    assert run(tmp_path, chain_path, hub, eng, pool, state, 400) == {}       # and nothing falls back to them
 
 
 def test_a_page_image_that_cannot_be_read_never_counts_against_a_miner(world, monkeypatch):

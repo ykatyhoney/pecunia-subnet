@@ -1,5 +1,5 @@
 {
-  "version": "contract-v2",
+  "version": "contract-v2.1",
   "netuid": null,
   "network": "finney",
   "base_model": "Qwen/Qwen3-VL-8B-Instruct",
@@ -43,8 +43,6 @@
   "record_confidence": 2.33,
   "credit_half_life": 14,
   "credit_floor": 0.2,
-  "burn_unearned": true,
-  "full_payout_credit": 0.25,
   "strike_rounds": 7,
   "strikes_for_cooldown": 2,
   "cooldown_rounds": 3,

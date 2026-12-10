@@ -11,14 +11,14 @@ from tests.helpers import CONTRACT, CONTRACT_V2
 
 def test_the_version_decides_which_contract_a_file_is(tmp_path):
     assert isinstance(CONTRACT, contracts.Contract) and CONTRACT.version == "contract-v1"
-    assert isinstance(CONTRACT_V2, contracts.ContractV2) and CONTRACT_V2.version == "contract-v2"
+    assert isinstance(CONTRACT_V2, contracts.ContractV2) and CONTRACT_V2.version == "contract-v2.1"
     data = json.loads(contracts.V2_PATH.read_text(encoding="utf-8"))
     for change in ({"round_blocks": 7200}, {"first_mover_margin": 0.005}):  # contract-v1 fields are not v2 fields
         path = tmp_path / "extra.json"
         path.write_text(json.dumps(data | change), encoding="utf-8")
         with pytest.raises(ValueError, match="unknown fields"):
             contracts.load(path)
-    del data["burn_unearned"]
+    del data["credit_floor"]
     (tmp_path / "less.json").write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="missing fields"):
         contracts.load(tmp_path / "less.json")

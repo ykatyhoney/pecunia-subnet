@@ -75,7 +75,7 @@ Without a real `pecunia-datasets` checkout the tests run against [tests/standin]
 | `tests/test_evaluation.py` | The contract's versions against the code's, and running a pool in chunks |
 | `tests/test_rounds.py` | contract-v2's file and checks, the round clock |
 | `tests/test_scoring_v2.py` | score-v2: straight-through core and full, worst capture, the exam mean, slices |
-| `tests/test_weights_v2.py` | weights-v2: paired evidence, captures of one invoice as one piece of evidence, records, credits, staircases, copies, freshness, the payout with and without burning, equal-skill variants |
+| `tests/test_weights_v2.py` | weights-v2: paired evidence, captures of one invoice as one piece of evidence, records, credits, staircases, copies, freshness, the payout, equal-skill variants |
 | `tests/test_penalties.py` | Strikes, the window, cooldowns, runaway answers |
 | `tests/test_exam.py` | Building and loading exams, part weights, the qualifier, tampered and broken exams, manifests pointing outside the file list, malformed indexes, `scripts/make_exam.py` |
 | `tests/test_report.py` | Report bytes and hash, the commitment, unusable reports, reports republished under another hotkey, the stake-weighted median and the stake a score needs behind it, disputes, the report folder |

@@ -132,7 +132,8 @@ python neurons/validator.py --netuid 1 --benchmark <pool>/manifests/*.jsonl \
 | `weights not set: the rate limit allows them again in N blocks` | Weights were set recently; a later weighing sets them |
 | `weights not set: hotkey … holds no uid on subnet N` | The validator's hotkey is not registered on the subnet |
 | `setting weights failed: …` | The chain refused the update, for example for a missing validator permit or too little stake; evaluations go on and the next weighing tries again |
-| `no adapter is a paid record, and the owner uid is unknown; no weights set` | No record is paid and the owner's uid could not be found |
+| `no adapter is a paid record; the last weights that paid one stay` | The ranking is complete but no record is paid; the last weights that paid one stay, for the hotkeys still registered |
+| `no adapter is a paid record, and no earlier weights stand; no weights set` | No record is paid, and none of the hotkeys paid before is still registered |
 | `the ranking is not complete; the last complete weights stay` | Something is still being read, retried or evaluated |
 | `no record yet before a submission still waiting; weights unchanged` | Something is waiting, there are no usable complete weights to keep (none yet, or their hotkeys are all gone), and no paid record ranks before the first waiting submission |
 | `…; not readable yet: it will count from when it is read` | The commitment's repo is private, gated or missing; it is tried again at the start of each pass |

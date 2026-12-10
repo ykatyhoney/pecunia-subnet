@@ -73,7 +73,6 @@ from pecunia.inference import AdapterRejected, BenchmarkUnreadable, EchoEngine, 
 
 log = logging.getLogger("pecunia.validator")
 BASE = "base-model"
-OWNER = "<owner>"  # the subnet owner's uid, in remembered weights
 BASELINE = "baseline"  # contract-v2: the season's reference (an adapter the contract names, or the base model)
 EVALUATION_ATTEMPTS = 3  # tries, within a round, at an evaluation that fails for no reason the adapter can be blamed for
 MIN_FREE_BYTES = 2 << 30  # a package is not downloaded if that would leave less free space on its disk
@@ -120,7 +119,7 @@ class State:
         self.ghosts = data.get("ghosts", {})          # commitment key -> {"block", "until"}
         self.records = data.get("records", [])        # "hotkey|package" of the records in the last complete ranking
         self.recent = data.get("recent", [])          # "hotkey|package" of records seen since the last complete ranking
-        self.settled = data.get("settled", {})        # hotkey (or OWNER) -> weight in the last complete ranking
+        self.settled = data.get("settled", {})        # hotkey -> weight in the last complete ranking that paid
         self.weights = data.get("weights", {})        # uid -> weight, as last set
         # contract-v2 only. Scores per document live in files next to the state (RoundFiles), not in it.
         self.exam = data.get("exam", {})              # the round under way: its entries, outcomes and progress
@@ -473,15 +472,24 @@ def score_package(submission: Submission, package: Resolved, hub, engine, contra
     return {"score": report["final_score"], "categories": report["categories"], "error": None}
 
 
-def carried_over(chain, settled: dict, uids: dict) -> dict[int, float]:
-    """The last complete weights, for the hotkeys still registered (the owner's share to its current uid)."""
+def carried_over(settled: dict, uids: dict) -> dict[int, float]:
+    """The last complete weights, for the hotkeys still registered."""
     raw = {}
     for hotkey, w in settled.items():
-        uid = chain.owner_uid() if hotkey == OWNER else uids.get(hotkey)
+        uid = uids.get(hotkey)  # a share an older release kept for the owner's uid names no hotkey: it is dropped
         if uid is not None:
             raw[uid] = raw.get(uid, 0.0) + w
     total = sum(raw.values())
     return {uid: w / total for uid, w in raw.items()} if total > 0 else {}
+
+
+def without_owner(chain, new: dict[int, float]) -> dict[int, float]:
+    """`new` without the subnet owner's uids, scaled back up to sum to 1. No weight is ever set on them: what they
+    would earn as miners is burned."""
+    owned = chain.owner_uids()
+    kept = {uid: w for uid, w in new.items() if uid not in owned and w > 0}
+    total = sum(kept.values())
+    return {uid: w / total for uid, w in kept.items()} if total > 0 else {}
 
 
 def own_first(found: list) -> list:
@@ -543,26 +551,25 @@ def weigh(chain, contract, state: State, current: dict, block: int, dry_run: boo
     def marks(found: list) -> list:
         return sorted({f"{e.hotkey}|{state.resolved[keys[id(e)]]['package']}" for e, _ in found})
     state.recent = sorted(set(state.recent) | set(marks(weights.records(everything, base, margin))))
-    new = weights.weights(entries, base, margin)
+    new = without_owner(chain, weights.weights(entries, base, margin))
     if cut is None:  # every submission is scored: the ranking is complete
         state.records, state.recent = marks(weights.records(entries, base, margin)), []
         holders = {e.uid: e.hotkey for e in entries if e.uid is not None}
-        state.settled = {holders[uid]: w for uid, w in new.items()} or {OWNER: 1.0}
-    elif state.settled:
-        carried = carried_over(chain, state.settled, uids)
+        if new:
+            state.settled = {holders[uid]: w for uid, w in new.items()}
+    if (cut is not None or not new) and state.settled:  # waiting, or nothing paid: the last weights that paid stay
+        carried = without_owner(chain, carried_over(state.settled, uids))
         if carried:
-            log.info("the ranking is not complete; the last complete weights stay")
+            log.info("the ranking is not complete; the last complete weights stay" if cut is not None
+                     else "no adapter is a paid record; the last weights that paid one stay")
             new = carried
     state.save()
     if not new:
         if cut is not None:
             log.info("no record yet before a submission still waiting; weights unchanged")
-            return {}
-        owner_uid = chain.owner_uid()
-        if owner_uid is None:
-            log.info("no adapter is a paid record, and the owner uid is unknown; no weights set")
-            return {}
-        new = {owner_uid: 1.0}
+        else:
+            log.info("no adapter is a paid record, and no earlier weights stand; no weights set")
+        return {}
     if dry_run:
         log.info("dry run; would set weights %s", new)
     elif chain.can_set_weights():
@@ -1222,12 +1229,11 @@ def settle(chain, store, state: State, contract, exam, rnd, files: RoundFiles) -
         if v.entry.mark not in state.ledger:
             state.ledger[v.entry.mark] = int(known.get(v.entry.mark, exam.round))
     state.records, state.recent = sorted(v.entry.mark for v in found), []
-    paid, burned = weights.payout([(v.entry.uid, v.credit, exam.round - state.ledger[v.entry.mark]) for v in found],
-                                  contract)
+    paid = without_owner(chain, weights.payout(
+        [(v.entry.uid, v.credit, exam.round - state.ledger[v.entry.mark]) for v in found], contract))
     holders = {v.entry.uid: v.entry.hotkey for v in found if v.entry.uid is not None}
-    state.settled = {holders[uid]: w for uid, w in paid.items()}
-    if burned > 0:
-        state.settled[OWNER] = burned
+    if paid:  # with no paid record, the weights of the last round that paid one stay
+        state.settled = {holders[uid]: w for uid, w in paid.items()}
     state.exam["verdicts"] = {
         v.entry.mark: {"record": v.record, "front": v.front, "documents": v.documents, "delta": v.delta,
                        "error": v.error if v.error is not None and math.isfinite(v.error) else None,
@@ -1236,7 +1242,7 @@ def settle(chain, store, state: State, contract, exam, rnd, files: RoundFiles) -
     state.exam["settled_with"] = used
     state.settled_round = exam.round
     state.save()
-    log.info("round %d: %d record(s), %.0f%% of the miner weight burned", exam.round, len(found), 100 * burned)
+    log.info("round %d: %d record(s), %d of them paid", exam.round, len(found), len(paid))
     return True
 
 
@@ -1264,13 +1270,10 @@ def send_weights(chain, state: State, dry_run: bool) -> dict[int, float]:
     """Set the weights of the last settled round, if there is one and the chain allows; returns them."""
     if not state.settled:
         return {}
-    new = carried_over(chain, state.settled, {n.hotkey: n.uid for n in chain.neurons()})
+    new = without_owner(chain, carried_over(state.settled, {n.hotkey: n.uid for n in chain.neurons()}))
     if not new:
-        owner_uid = chain.owner_uid()
-        if owner_uid is None:
-            log.info("no record is paid, and the owner uid is unknown; no weights set")
-            return {}
-        new = {owner_uid: 1.0}
+        log.info("no record is paid to a registered hotkey; no weights set")
+        return {}
     if dry_run:
         log.info("dry run; would set weights %s", new)
     elif chain.can_set_weights():

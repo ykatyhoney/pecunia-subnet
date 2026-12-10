@@ -105,12 +105,12 @@ Order, ownership of weights, copies and ghosts work as in [submission-contract.m
 | Record | A submission is a record if Δ − `record_confidence` × SE > `record_margin` against the front it met, on at least `qualifier_documents` shared documents. A record of the round before stays one while its Δ stays above zero | 2.33 (99% one-sided), 0.002, 48 |
 | Credit | ln((1 − front's mean score) / (1 − its own)) on the shared documents, means capped at 0.99: the share of the remaining error it removed | |
 | Freshness | A credit counts in full in the round it is first earned, then halves every `credit_half_life` rounds, never below `credit_floor` of itself | 14, 0.2 |
-| Payout | Paid records share the miner weight in proportion to credit × freshness. With `burn_unearned` they share only min(1, sum ÷ `full_payout_credit`) of it and the rest goes to the owner's UID | true, 0.25 |
+| Payout | Paid records share all of the miner weight in proportion to credit × freshness | |
 
 - **Paid** means: the hotkey is registered and was the first to commit those weights. A record that is not paid still raises the bar. An exact copy of a package is not ranked while the owner of its weights is in the ranking with it, and the owner ranks from the earliest block any of them had, so a copy committed while the owner's repo was still unread does not stand in the owner's way.
 - **A package is paid for what it adds.** Its credit is measured against the front it met, which may be someone else's record. Credits along a chain of records add up to the credit of the last one against the reference, so one model split over several hotkeys earns the same.
 - **A record stays the bar for the season.** When its hotkey commits something else or leaves, the record stays in the ranking as a ghost, scored from the validator's copy every round. A re-saved copy of it is therefore measured against it and is not a new record, and a record's age cannot be reset by committing it again.
-- **No paid record:** all weight goes to the owner's UID.
+- **No paid record:** the weights of the last round that paid one stay, for the hotkeys still registered; if none is, no weights are set. No weight ever goes to the owner's UID.
 - **Weights are sent every pass** once a round is settled, and the weights of the round before stay until then.
 
 ## 6. Penalties
