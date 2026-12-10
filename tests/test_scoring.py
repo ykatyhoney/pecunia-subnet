@@ -2,6 +2,7 @@
 import copy
 import itertools
 import json
+import logging
 import random
 import re
 import time
@@ -171,6 +172,26 @@ def test_fast_wrong_answers_earn_no_speed():
     report = score.score_benchmark(documents, latency={f"d{i}": 0.5 for i in range(3)})
     assert report["categories"]["speed"] < 0.05
     assert report["final_score"] < 0.05
+
+
+def test_a_scoring_error_costs_only_its_document(monkeypatch, caplog):
+    checks = score.qc.financial_checks
+
+    def fragile(invoice):  # a check that raises on one answer
+        if invoice.get("invoice_date") == "2024-02-30":
+            raise ValueError("day is out of range for month")
+        return checks(invoice)
+    monkeypatch.setattr(score.qc, "financial_checks", fragile)
+    caplog.set_level(logging.WARNING, logger=score.__name__)
+    failing = json.dumps(changed(invoice_date="2024-02-30"))
+    report = score.score_benchmark([(entry(0, "de"), GT, json.dumps(PLAIN)), (entry(1, "de"), GT, failing)], min_slice=1)
+    assert [d["accuracy"] for d in report["per_document"]] == [1.0, 0.0]
+    assert report["categories"]["header"] == 0.5 and report["line_item_fields"]["quantity"] == 1.0
+    logged = [r for r in caplog.records if r.name == score.__name__]
+    assert [r.levelname for r in logged] == ["WARNING"] and "1 of 2 documents" in logged[0].getMessage()
+    caplog.clear()
+    score.score_benchmark([(entry(0, "de"), GT, failing)], min_slice=1)
+    assert [r.levelname for r in caplog.records if r.name == score.__name__] == ["ERROR"]
 
 
 def test_scorer_hashes_are_of_the_files_as_loaded(monkeypatch):

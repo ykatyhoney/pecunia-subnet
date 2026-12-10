@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import re
 import sys
 import unicodedata
@@ -39,6 +40,8 @@ try:  # optional: the same distance, computed in C
     from rapidfuzz.distance import Levenshtein as _rapidfuzz
 except ImportError:
     _rapidfuzz = None
+
+log = logging.getLogger(__name__)
 
 SCORER_VERSION = "score-v1"
 WEIGHTS = {"line_items": 0.30, "header": 0.20, "vat": 0.15, "math": 0.15, "generalization": 0.10,
@@ -413,9 +416,27 @@ def contract_hashes() -> dict:
     return dict(LOADED_HASHES)
 
 
+def score_document_or_zero(gt: dict, output, known_exceptions=(), errors: list | None = None) -> dict:
+    """score_document, or zero in every category if scoring the answer raises, as in score-v2.
+
+    The exception is appended to errors when a list is given.
+    """
+    try:
+        return score_document(gt, output, known_exceptions)
+    except Exception as error:
+        if errors is not None:
+            errors.append(error)
+        return {**dict.fromkeys((*DOCUMENT_CATEGORIES, "accuracy"), 0.0), "line_item_fields": {f: [] for f in LINE_FIELDS}}
+
+
 def score_benchmark(documents: list, latency: dict | None = None, min_slice: int = MIN_SLICE_DOCUMENTS) -> dict:
     """Benchmark report for a list of (manifest entry, ground truth, model output)."""
-    results = [score_document(gt, output, entry["known_exceptions"]) for entry, gt, output in documents]
+    errors: list = []
+    results = [score_document_or_zero(gt, output, entry["known_exceptions"], errors) for entry, gt, output in documents]
+    if errors:  # when every document fails, look at the scorer rather than the answers
+        log.log(logging.ERROR if len(errors) == len(results) else logging.WARNING,
+                "score-v1: %d of %d documents could not be scored and count as 0 (first error: %.200r)",
+                len(errors), len(results), errors[0])
     categories = {c: mean_or_none(r[c] for r in results) for c in DOCUMENT_CATEGORIES}
 
     # Generalization: per dimension, the mean over its slices of each slice's mean accuracy.
