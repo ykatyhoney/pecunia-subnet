@@ -471,6 +471,35 @@ def score_benchmark(documents: list, latency: dict | None = None, min_slice: int
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# score-v1.1 (contract-v1.2). Every comparison of score-v1, and a pack's score is the plain mean of its documents'
+# scores. A document's score is the weighted mean of its score-v1 categories and its speed, which counts only as
+# far as the answer is right. Generalization, which compares slices of a large benchmark, is not counted.
+# ---------------------------------------------------------------------------------------------------------------
+
+SCORER_V11 = "score-v1.1"
+
+
+def document_score(result: dict, seconds, pages: int) -> float:
+    """score-v1.1: one document's score, from its score_document result and the seconds its answer took."""
+    parts = [(result[c], WEIGHTS[c]) for c in DOCUMENT_CATEGORIES]
+    parts.append((speed(seconds, pages) * (result["accuracy"] or 0.0), WEIGHTS["speed"]))
+    return weighted_mean(parts) or 0.0
+
+
+def answer_digest(output) -> str | None:
+    """A digest two answers share only if they say the same: of the object read from the answer, else of its text.
+    None for an empty answer."""
+    pred, _ = parse_output(output)
+    if pred:
+        text = json.dumps(pred, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    elif isinstance(output, str) and output.strip():
+        text = output.strip()
+    else:
+        return None
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # score-v2 (contract-v2, docs/rounds.md §4). It keeps every comparison rule of score-v1 and changes what is
 # counted: straight-through (the whole document right) and the worst capture of an invoice are added, and the
 # benchmark-level categories go. An exam's score is then a plain weighted mean of document scores, which the

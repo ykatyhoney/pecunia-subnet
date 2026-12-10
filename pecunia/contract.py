@@ -4,14 +4,16 @@ The subnet owner publishes a contract file. Miners check their adapters against 
 validators load it to fetch, run and rank adapters. Changing any field means a new contract version,
 announced before the round that uses it.
 
-Two contracts exist, and the file's `version` says which one it is:
+The file's `version` says which contract it is:
 
-  contract-v1 (contract.json)     one validator, a hidden benchmark on its disk, rounds counted in blocks
-  contract-v2 (contract-v2.json)  a public exam per round that opens after the submission deadline, rounds
-                                  on the clock, published reports, weights for proven progress (docs/rounds.md)
+  contract-v1.2 (contract.json)       weekly competitions: paid submissions, each scored by one validator on
+                                      documents it draws every week from a hidden pool on its disk (weekly.py)
+  contract-v1.1 (contract-v1.1.json)  the daily rules before it: a hidden benchmark, rounds counted in blocks
+  contract-v2 (contract-v2.json)      a public exam per round that opens after the submission deadline, rounds
+                                      on the clock, published reports, weights for proven progress (docs/rounds.md)
 
-Both describe the same adapter package, model input and decoding, so the package checks, the hub and
-the engine take either.
+All describe the same adapter package, model input and decoding, so the package checks, the hub and the engine
+take any of them.
 """
 from __future__ import annotations
 
@@ -20,7 +22,9 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "contract.json"
+V1_PATH = Path(__file__).resolve().parent.parent / "contract-v1.1.json"
 V2_PATH = Path(__file__).resolve().parent.parent / "contract-v2.json"
+MAX_TIER = 20  # difficulty tiers run from 1 to this
 
 
 @dataclass(frozen=True)
@@ -108,10 +112,54 @@ class ContractV2:
     dispute_tolerance: float        # mean difference to the round's results beyond which a validator disputes them
 
 
-def load(path: Path | str = DEFAULT_PATH) -> Contract | ContractV2:
-    """The contract in the file: a ContractV2 if its version starts with "contract-v2", else a Contract."""
+@dataclass(frozen=True)
+class WeeklyContract:
+    version: str
+    netuid: int | None
+    network: str
+    base_model: str
+    base_revision: str | None
+    schema_version: str
+    scorer_version: str
+    prompt_version: str
+    # Adapter package, model input and decoding: as in contract-v1.1.
+    max_lora_rank: int
+    lora_module_pattern: str
+    num_layers: int
+    module_shapes: dict
+    max_adapter_bytes: int
+    max_pages: int
+    max_image_pixels: int
+    max_new_tokens: int
+    max_model_len: int
+    max_seconds_per_document: int
+    max_seconds_per_evaluation: int
+    publish_grace_blocks: int
+    max_retry_blocks: int
+    # Weeks follow the chain's clock (block timestamps, unix seconds); the names are contract-v2's for its rounds.
+    round_seconds: int              # one competition: a week
+    round_offset_seconds: int       # weeks start at this offset into each round_seconds of unix time (432000: Tuesday)
+    settle_seconds: int             # after a week closes: its shares are set by then, and hold until the next week's
+    # Submissions.
+    submission_channel: int         # a submission is a paid commitment on this channel of the subnet (mechanism 0)
+    submission_fee: int             # the least a submission must have paid, in rao (10^9 rao = 1 TAO)
+    submissions_per_day: int        # per hotkey and UTC day, in chain order; later ones are refused and not refunded
+    # The week's documents: the exam, and as many others to confirm each hotkey's best pack on.
+    exam_country: str               # drawn among original documents of this country...
+    exam_tiers: list                # ...of these difficulty tiers...
+    documents_per_tier: int         # ...this many of each tier
+    # Pay.
+    margin: float                   # a hotkey is paid only if its confirmed score beats the base model's by more
+    pay: str                        # shares by confirmed score ("score"), or by gain over the base model ("gain")
+
+
+def load(path: Path | str = DEFAULT_PATH) -> Contract | ContractV2 | WeeklyContract:
+    """The contract in the file, by its version: a ContractV2 for "contract-v2…", a WeeklyContract for
+    "contract-v1.2", else a Contract."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    kind = ContractV2 if str(data.get("version", "")).startswith("contract-v2") else Contract
+    version = str(data.get("version", ""))
+    kind = (ContractV2 if version.startswith("contract-v2")
+            else WeeklyContract if version == "contract-v1.2" else Contract)
     names = {f.name for f in fields(kind)}
     missing, unknown = sorted(names - data.keys()), sorted(data.keys() - names)
     if missing or unknown:
@@ -119,7 +167,40 @@ def load(path: Path | str = DEFAULT_PATH) -> Contract | ContractV2:
     contract = kind(**data)
     if kind is ContractV2:
         check_v2(contract, path)
+    if kind is WeeklyContract:
+        check_weekly(contract, path)
     return contract
+
+
+def check_weekly(contract: WeeklyContract, path="contract") -> None:
+    """Refuse a contract-v1.2 whose numbers cannot describe a week."""
+    day, problems = 86400, []
+    if contract.round_seconds <= 0 or contract.round_seconds % day or contract.round_offset_seconds % day:
+        problems.append("round_seconds and round_offset_seconds must be whole days, so no day is in two weeks")
+    if not 0 <= contract.round_offset_seconds < contract.round_seconds:
+        problems.append("round_offset_seconds must be inside one round")
+    if not 0 < contract.settle_seconds < contract.round_seconds:
+        problems.append("settle_seconds must be above 0 and below round_seconds")
+    if type(contract.submission_channel) is not int or not 0 <= contract.submission_channel <= 255:
+        problems.append("submission_channel must be a channel number, 0 to 255")
+    if type(contract.submission_fee) is not int or contract.submission_fee < 1:
+        problems.append("submission_fee must be a whole number of rao, at least 1")
+    if type(contract.submissions_per_day) is not int or contract.submissions_per_day < 1:
+        problems.append("submissions_per_day must be at least 1")
+    tiers = contract.exam_tiers
+    if (not isinstance(tiers, list) or not tiers or len(set(tiers)) != len(tiers)
+            or any(type(t) is not int or not 1 <= t <= MAX_TIER for t in tiers)):
+        problems.append(f"exam_tiers must list distinct tiers from 1 to {MAX_TIER}")
+    if not isinstance(contract.exam_country, str) or not contract.exam_country:
+        problems.append("exam_country must name a country")
+    if type(contract.documents_per_tier) is not int or contract.documents_per_tier < 1:
+        problems.append("documents_per_tier must be at least 1")
+    if type(contract.margin) not in (int, float) or not -1 < contract.margin < 1:
+        problems.append("margin must be a number between -1 and 1")
+    if contract.pay not in ("score", "gain"):
+        problems.append('pay must be "score" or "gain"')
+    if problems:
+        raise ValueError(f"{path}: " + "; ".join(problems))
 
 
 def check_v2(contract: ContractV2, path="contract") -> None:

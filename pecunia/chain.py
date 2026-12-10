@@ -36,6 +36,72 @@ class Commitment:
     block: int  # block of the hotkey's latest commitment; every new commitment resets it
 
 
+@dataclass(frozen=True)
+class PaidCommitment:
+    """A commitment on a channel of the subnet, as its receipt on chain (a CommitmentBurned event) records it."""
+    block: int
+    event: int        # its place among its block's events: with the block, its place in chain order
+    time: int         # unix seconds of its block
+    seq: int          # the channel's receipt number; 0 when the channel asked for no payment
+    hotkey: str
+    coldkey: str      # the coldkey that signed and paid
+    tao: int          # what it paid, in rao
+    data: str | None  # its text; None if that cannot be read (not one text field, or replaced in the same block)
+
+
+def compact(n: int) -> bytes:
+    """SCALE's compact encoding of a whole number below 2^30."""
+    if n < 1 << 6:
+        return bytes([n << 2])
+    if n < 1 << 14:
+        return ((n << 2) | 1).to_bytes(2, "little")
+    return ((n << 2) | 2).to_bytes(4, "little")
+
+
+def content_hash(fields: list[bytes]) -> str:
+    """The hash a receipt records for a commitment of these raw fields (each at most 128 bytes): blake2b-256 of
+    the commitment's SCALE encoding, as "0x" and hex."""
+    encoded = compact(len(fields)) + b"".join(bytes([len(raw) + 1]) + raw for raw in fields)
+    return "0x" + hashlib.blake2b(encoded, digest_size=32).hexdigest()
+
+
+def raw_fields(info) -> list[bytes] | None:
+    """The raw fields of a commitment's info as the SDK decodes it ({"fields": [{"Raw<n>": "0x..."}]}), or None if
+    any field is of another kind."""
+    found = []
+    for field in (info or {}).get("fields") or []:
+        if not isinstance(field, dict) or len(field) != 1:
+            return None
+        (kind, value), = field.items()
+        if not kind.startswith("Raw"):
+            return None
+        if isinstance(value, str):
+            try:
+                value = bytes.fromhex(value[2:] if value.startswith("0x") else value)
+            except ValueError:
+                return None
+        elif isinstance(value, (list, tuple)):
+            value = bytes(value)
+        if not isinstance(value, bytes) or len(value) > 128:
+            return None
+        found.append(value)
+    return found
+
+
+def stored_text(stored, block: int, expected_hash: str) -> str | None:
+    """The text of a channel commitment as stored at `block` (a Registration, as the SDK decodes it), if it was
+    written in that block, is one text field and is what the receipt's hash names; else None."""
+    if not isinstance(stored, dict) or stored.get("block") != block:
+        return None
+    fields = raw_fields(stored.get("info"))
+    if not fields or len(fields) != 1 or content_hash(fields) != str(expected_hash).lower():
+        return None
+    try:
+        return fields[0].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 class Chain(Protocol):
     hotkey: str  # ss58 address of this wallet's hotkey
 
@@ -52,8 +118,14 @@ class Chain(Protocol):
     def time(self) -> int: ...                                  # unix seconds of the latest block
     def timestamp(self, block: int) -> int: ...                 # unix seconds of that block
     def block_at(self, timestamp: int) -> int: ...              # the last block at or before that time
+    def finalized(self) -> int: ...                             # the newest finalized block
+    def block_hash(self, block: int) -> str: ...                # that block's hash, 0x and hex
     def neurons_at(self, block: int) -> list[Neuron]: ...
     def commitments_at(self, block: int) -> list[Commitment]: ...
+    # contract-v1.2: submissions are paid commitments on a channel, read from their receipts.
+    def paid_commitments(self, start: int, end: int, channel: int) -> list[PaidCommitment]: ...  # blocks start..end
+    def channel_commitment(self, hotkey: str, channel: int) -> Commitment | None: ...  # as it stands now
+    def commit_paid(self, data: str, channel: int, max_burn: int) -> None: ...  # signed and paid by the coldkey
 
 
 class BittensorChain:
@@ -158,6 +230,15 @@ class BittensorChain:
             return low
         return self._call(search)
 
+    def finalized(self) -> int:
+        return self._call(lambda client: client.finalized_block())
+
+    def block_hash(self, block: int) -> str:
+        info = self._call(lambda client: client.block_info(block))
+        if info is None or not info.hash:
+            raise RuntimeError(f"{self.network} has no block {block} yet")
+        return str(info.hash)
+
     def metagraph_at(self, block: int):
         """The subnet as it stood at a past block. The node must still hold that block's state: a round's
         deadline is minutes old when it is read, and an archive node holds everything."""
@@ -188,6 +269,51 @@ class BittensorChain:
         # Commitments are signed by the hotkey; the SDK's default signer is the coldkey.
         result = self._call(lambda client: client.submit_call(call, self.wallet, signer="hotkey",
                                                               wait_for_finalization=False))
+        result.raise_for_failure()
+
+    def paid_commitments(self, start: int, end: int, channel: int) -> list[PaidCommitment]:
+        """The commitments on `channel` of this subnet (mechanism 0) in blocks `start` to `end`, in chain order, from
+        their receipts, each with its text as stored at its block. A later commitment of the same hotkey replaces
+        the stored one, so only receipts see them all; reading past blocks needs a node that keeps their state,
+        as an archive node does."""
+        async def read(client):
+            found = []
+            for block in range(start, end + 1):
+                events = await client.query(("System", "Events"), None, block=block) or []
+                stamp = None
+                for place, event in enumerate(events):
+                    receipt = event.get("attributes") if isinstance(event, dict) else None
+                    if (event.get("module_id") != "Commitments" or event.get("event_id") != "CommitmentBurned"
+                            or not isinstance(receipt, dict) or receipt.get("netuid") != self.netuid
+                            or receipt.get("mecid") != 0 or receipt.get("channel") != channel):
+                        continue
+                    if stamp is None:
+                        stamp = int((await client.timestamp(block)).timestamp())
+                    stored = await client.query(("Commitments", "ChannelCommitmentOf"),
+                                                [self.netuid, receipt["hotkey"], channel], block=block)
+                    found.append(PaidCommitment(block, place, stamp, int(receipt["seq"]), receipt["hotkey"],
+                                                receipt["coldkey"], int(receipt["tao"]),
+                                                stored_text(stored, block, receipt["content_hash"])))
+            return found
+        return self._call(read)
+
+    def channel_commitment(self, hotkey: str, channel: int) -> Commitment | None:
+        stored = self._call(lambda client: client.query(("Commitments", "ChannelCommitmentOf"),
+                                                        [self.netuid, hotkey, channel]))
+        fields = raw_fields(stored.get("info")) if isinstance(stored, dict) else None
+        if not fields or len(fields) != 1:
+            return None
+        return Commitment(hotkey, fields[0].decode("utf-8", errors="replace"), int(stored["block"]))
+
+    def commit_paid(self, data: str, channel: int, max_burn: int) -> None:
+        """Commit `data` on `channel` for this wallet's hotkey, signed and paid by its coldkey. The chain charges the
+        channel's price, and refuses the commitment if that is above `max_burn` (rao)."""
+        self._signing()
+        payload = data.encode()
+        call = ("Commitments", "set_commitment_to", {
+            "netuid": self.netuid, "mecid": 0, "channel": channel, "hotkey": self.hotkey,
+            "info": {"fields": [{f"Raw{len(payload)}": payload}]}, "max_burn": int(max_burn)})
+        result = self._call(lambda client: client.submit_call(call, self.wallet, wait_for_finalization=False))
         result.raise_for_failure()
 
     def can_set_weights(self) -> bool:
@@ -226,7 +352,15 @@ class FakeChain:
     For contract-v2 it also keeps a clock and a past: block b has the timestamp "genesis" + b x "block_seconds"
     (0 and 12 unless the file says otherwise), and "history" lists every commitment made through commit(), so
     commitments_at() can answer for an earlier block. Neurons have no history: neurons_at() returns those
-    registered by that block that are still there."""
+    registered by that block that are still there.
+
+    For contract-v1.2, "paid" lists the receipts of channel commitments ({"block", "event", "seq", "hotkey",
+    "coldkey", "tao", "data", "channel"}), "channels" holds each channel's commitments as they stand, "prices"
+    each channel's price in rao (none: the channel asks for no payment) and "coldkeys" the coldkey of a hotkey
+    (by default "<hotkey>-coldkey"). Blocks are final FINALITY_BLOCKS behind the newest, and with "keeps_from"
+    the node stands for a pruned one: it refuses receipts of blocks before that one."""
+
+    FINALITY_BLOCKS = 3
 
     def __init__(self, path: Path, hotkey: str = "validator"):
         self.path, self.hotkey = Path(path), hotkey
@@ -271,6 +405,14 @@ class FakeChain:
         block = int((timestamp - self.data.get("genesis", 0)) // self.data.get("block_seconds", BLOCK_SECONDS))
         return max(0, min(block, self.block()))
 
+    def finalized(self) -> int:
+        return max(0, self.block() - self.FINALITY_BLOCKS)
+
+    def block_hash(self, block: int) -> str:
+        if block > self.block():
+            raise RuntimeError(f"there is no block {block} yet")
+        return "0x" + hashlib.sha256(f"{self.data.get('genesis', 0)}:{block}".encode()).hexdigest()
+
     def neurons_at(self, block: int) -> list[Neuron]:
         return [n for n in self.neurons() if n.registered_block <= block]
 
@@ -283,6 +425,33 @@ class FakeChain:
             if c["block"] <= block and (hotkey not in latest or latest[hotkey].block <= c["block"]):
                 latest[hotkey] = Commitment(hotkey, c["data"], c["block"])
         return list(latest.values())
+
+    def paid_commitments(self, start: int, end: int, channel: int) -> list[PaidCommitment]:
+        if start < self.data.get("keeps_from", 0):
+            raise RuntimeError(f"State already discarded for block {start}")
+        found = [PaidCommitment(r["block"], r["event"], self.timestamp(r["block"]), r["seq"], r["hotkey"], r["coldkey"],
+                                r["tao"], r["data"])
+                 for r in self.data.get("paid", []) if r["channel"] == channel and start <= r["block"] <= end]
+        return sorted(found, key=lambda r: (r.block, r.event))
+
+    def channel_commitment(self, hotkey: str, channel: int) -> Commitment | None:
+        stored = self.data.get("channels", {}).get(str(channel), {}).get(hotkey)
+        return None if stored is None else Commitment(hotkey, stored["data"], stored["block"])
+
+    def commit_paid(self, data: str, channel: int, max_burn: int, hotkey: str | None = None) -> None:
+        """A commitment paid at the channel's price (`hotkey`: another hotkey's, for tests)."""
+        hotkey = hotkey or self.hotkey
+        price = self.data.get("prices", {}).get(str(channel), 0)
+        if price > max_burn:
+            raise RuntimeError(f"the channel's price {price} is above the most allowed, {max_burn}")
+        receipts = self.data.setdefault("paid", [])
+        seq = 1 + max((r["seq"] for r in receipts if r["channel"] == channel), default=0) if price else 0
+        receipts.append({"block": self.block(), "event": sum(1 for r in receipts if r["block"] == self.block()),
+                         "seq": seq, "hotkey": hotkey, "coldkey": self.data.get("coldkeys", {}).get(
+                             hotkey, f"{hotkey}-coldkey"), "tao": price, "data": data, "channel": channel})
+        self.data.setdefault("channels", {}).setdefault(str(channel), {})[hotkey] = {"data": data,
+                                                                                     "block": self.block()}
+        self.save()
 
     def can_set_weights(self) -> bool:
         return True
@@ -345,3 +514,18 @@ class CheckedChain:
         mine, theirs = self.primary.commitments_at(block), self.second.commitments_at(block)
         return self._same(f"the commitments at block {block}", sorted(mine, key=lambda c: c.hotkey),
                           sorted(theirs, key=lambda c: c.hotkey))
+
+    def finalized(self) -> int:
+        """The newest block both nodes hold final."""
+        return min(self.primary.finalized(), self.second.finalized())
+
+    def block_hash(self, block: int) -> str:
+        """A week's draw is seeded with a block hash: a node that lies about it could pick the week's documents."""
+        return self._same(f"the hash of block {block}", self.primary.block_hash(block), self.second.block_hash(block))
+
+    def paid_commitments(self, start: int, end: int, channel: int) -> list[PaidCommitment]:
+        """contract-v1.2's submissions: a node that lies about receipts could add, drop or reorder them."""
+        if self.second.block() < end:
+            raise ChainMismatch(f"the second chain node has not reached block {end} yet; trying again later")
+        mine, theirs = (node.paid_commitments(start, end, channel) for node in (self.primary, self.second))
+        return self._same(f"the receipts of blocks {start} to {end}", mine, theirs)

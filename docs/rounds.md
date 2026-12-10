@@ -2,9 +2,9 @@
 
 How the subnet works under [contract-v2.json](../contract-v2.json): when submissions close, what a round's exam is, how packages are scored, who is paid, what is penalised, and how validators agree. This page describes what the code does.
 
-contract-v2 lives beside contract-v1. The contract file a miner or validator is started with decides which one runs. The adapter package, the commitment format, the prompt and the decoding are the same in both ([submission-contract.md](submission-contract.md) §1 to §4).
+contract-v2 lives beside contract-v1.1 and the weekly contract-v1.2 ([weekly.md](weekly.md)). The contract file a miner or validator is started with decides which one runs. The adapter package, the commitment format, the prompt and the decoding are the same in both ([submission-contract.md](submission-contract.md) §1 to §4).
 
-| | contract-v1 (`contract.json`) | contract-v2 (`contract-v2.json`) |
+| | contract-v1.1 (`contract-v1.1.json`) | contract-v2 (`contract-v2.json`) |
 | --- | --- | --- |
 | Documents | A hidden benchmark on one validator's disk | A public exam per round, opened after the submission deadline |
 | Rounds | Counted in blocks; commitments are evaluated as they arrive | On the clock; one deadline and one evaluation per hotkey per round |

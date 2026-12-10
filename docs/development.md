@@ -5,12 +5,14 @@
 | Path | Role |
 | --- | --- |
 | [README.md](../README.md) | Public entry point |
-| [contract.json](../contract.json) | Round contract published with the repo |
+| [contract.json](../contract.json) | Contract published with the repo: contract-v1.2, the weekly competition ([weekly.md](weekly.md)) |
+| [contract-v1.1.json](../contract-v1.1.json) | The earlier contract, contract-v1.1 |
 | [contract-v2.json](../contract-v2.json) | Round contract for exam rounds ([rounds.md](rounds.md)) |
 | [min_compute.yml](../min_compute.yml) | Hardware for the subnet listing |
 | [neurons/miner.py](../neurons/miner.py) | Miner command line |
-| [neurons/validator.py](../neurons/validator.py) | Validator: `State`, one pass in `step()` (contract-v1) or `round_step()` (contract-v2), the loop in `main()` |
-| [pecunia/contract.py](../pecunia/contract.py) | `Contract` and `ContractV2`; `load()` picks by the file's `version` |
+| [neurons/validator.py](../neurons/validator.py) | Validator: `State`, one pass in `step()` (contract-v1.1), `week_step()` (contract-v1.2) or `round_step()` (contract-v2), the loop in `main()` |
+| [pecunia/contract.py](../pecunia/contract.py) | `Contract`, `WeeklyContract` and `ContractV2`; `load()` picks by the file's `version` |
+| [pecunia/weekly.py](../pecunia/weekly.py) | contract-v1.2: the week's clock, which documents a week draws, the copy check by answers, the shares |
 | [pecunia/rounds.py](../pecunia/rounds.py) | contract-v2: the clock of a round |
 | [pecunia/exam.py](../pecunia/exam.py) | contract-v2: reading, verifying and building exam folders |
 | [pecunia/penalties.py](../pecunia/penalties.py) | contract-v2: strikes and cooldowns |
@@ -19,13 +21,13 @@
 | [pecunia/adapter.py](../pecunia/adapter.py) | Package checks from the safetensors header and `adapter_config.json`; the package hash |
 | [pecunia/duplicates.py](../pecunia/duplicates.py) | The copy check: sketches of each package's weight changes, compared with earlier packages of other hotkeys |
 | [pecunia/commitment.py](../pecunia/commitment.py) | The commit-v1 format and its hotkey-bound hash |
-| [pecunia/chain.py](../pecunia/chain.py) | `Chain` interface; `BittensorChain` (bittensor 11.3) and `FakeChain` |
+| [pecunia/chain.py](../pecunia/chain.py) | `Chain` interface; `BittensorChain` (bittensor 11.3), `FakeChain`, and `CheckedChain` (two nodes that must agree); paid commitments read from their receipts |
 | [pecunia/hub.py](../pecunia/hub.py) | `HfHub` (uploads with huggingface_hub, reads over plain HTTP with httpx) and `LocalHub` |
 | [pecunia/inference.py](../pecunia/inference.py) | `Engine` interface; `VLLMEngine` (vLLM 0.33) and `EchoEngine` |
 | [pecunia/benchmark.py](../pecunia/benchmark.py) | Loads a pool and samples a round's documents |
-| [pecunia/evaluation.py](../pecunia/evaluation.py) | Prompt → engine → score for one adapter: `evaluate()` (contract-v1), `examine()` (contract-v2) |
-| [pecunia/scoring.py](../pecunia/scoring.py) | score-v1, then score-v2 |
-| [pecunia/weights.py](../pecunia/weights.py) | Records and weights by improvement (contract-v1), then weights-v2 |
+| [pecunia/evaluation.py](../pecunia/evaluation.py) | Prompt → engine → score for one adapter: `evaluate()` (contract-v1.1), `score_week()` (contract-v1.2), `examine()` (contract-v2) |
+| [pecunia/scoring.py](../pecunia/scoring.py) | score-v1 and its per-document score-v1.1, then score-v2 |
+| [pecunia/weights.py](../pecunia/weights.py) | Records and weights by improvement (contract-v1.1), then weights-v2 |
 | [pecunia/workspace.py](../pecunia/workspace.py) | Finds the pecunia-datasets checkout |
 | [training/train_lora.py](../training/train_lora.py) | Reference LoRA / QLoRA training |
 | [scripts/preprocess_ocr.py](../scripts/preprocess_ocr.py) | PaddleOCR-VL-1.6 preprocessing of a pool |
@@ -82,24 +84,27 @@ Without a real `pecunia-datasets` checkout the tests run against [tests/standin]
 | `tests/test_exam.py` | Building and loading exams, part weights, the qualifier, tampered and broken exams, manifests pointing outside the file list, malformed indexes, `scripts/make_exam.py` |
 | `tests/test_report.py` | Report bytes and hash, the commitment, unusable reports, reports republished under another hotkey, the stake-weighted median and the stake a score needs behind it, disputes, the report folder |
 | `tests/test_round_validator.py` | Full contract-v2 runs: ranking and copies, the deadline, repos published late or taken down after they were read, packages that could not be copied in time, proof over several rounds, strikes and cooldowns for broken, rejected and runaway packages, replayed commitments, reads and evaluations that fail for no fault of the miner, the median of two validators, disputes, late and copied reports, the report and settle times, rounds settled after downtime, missing, broken and changed exams, resuming a round, ghosts and re-committed records, a front that is not scored, who is left out when a round does not fit its time, reading during a late evaluation, kept package copies, record ages taken from other validators, a named reference adapter, the burn switch, audit mode, dry runs, state kept apart, the miner's `status` and `evaluate` |
+| `tests/test_weekly.py` | contract-v1.2: the week's clock and the shipped contract, the draw of original US documents by tier, receipts read from each block's events and checked against their hash, the finalized head and block hashes, a node that no longer holds old blocks, packs scored as they come and confirmed, weeks that wait for their packs or settle without those not run in time, the daily limit, copies by weights and by answers, a package submitted again keeping its place, a best pack later found to be a copy, weeks nobody wins, unreadable repos and Hugging Face outages, the miner's paid submit, the command line |
 
 ## Versions
 
 | What | Where | Change it when |
 | --- | --- | --- |
-| contract-v1 | `version` in `contract.json` | Any contract field changes |
+| contract-v1.2 | `version` in `contract.json` | Any contract field changes |
+| contract-v1.1 | `version` in `contract-v1.1.json` | Any contract field changes |
 | contract-v2 | `version` in `contract-v2.json` | Any contract field changes. A new base model is a new season and needs a new validator state |
 | score-v2 | `SCORER_V2` in `pecunia/scoring.py` | Any score-v2 rule or weight changes |
 | exam-v1 | `EXAM_VERSION` in `pecunia/exam.py` | The exam folder's format changes |
 | report-v1 | `REPORT_VERSION` in `pecunia/report.py` | The report's format changes |
 | prompt-v1 | `prompt_version` in `contract.json`, `pecunia/prompt.py` | `SYSTEM`, `build()` or `load_image()` change |
 | score-v1 | `SCORER_VERSION` in `pecunia/scoring.py` | Any scoring rule changes |
+| score-v1.1 | `SCORER_V11` in `pecunia/scoring.py` | Any score-v1 rule, or `document_score()`, changes |
 | commit-v1 | `pecunia/commitment.py` | The commitment format changes |
 | `VERSION_KEY` | `pecunia/__init__.py`, from `__version__` | Every release validators must run |
 
-Validators and `miner.py evaluate` refuse a contract whose `scorer_version`, `prompt_version` or `schema_version` differs from what the code implements (`SCORER_VERSION` for contract-v1, `SCORER_V2` for contract-v2, `PROMPT_VERSION` in `pecunia/prompt.py`, and the schema's own `schema_version`).
+Validators and `miner.py evaluate` refuse a contract whose `scorer_version`, `prompt_version` or `schema_version` differs from what the code implements (`SCORER_VERSION` for contract-v1.1, `SCORER_V11` for contract-v1.2, `SCORER_V2` for contract-v2, `PROMPT_VERSION` in `pecunia/prompt.py`, and the schema's own `schema_version`).
 
-Changes to the contract, prompt or scorer are announced before the round that uses them.
+Changes to the contract, prompt or scorer are announced before the round or week that uses them.
 
 ## Docs
 

@@ -1,10 +1,14 @@
 """Pecunia validator: read every miner's committed adapter, score it on the round's documents, and set weights.
 
-The contract file decides how. Under contract-v1 (contract.json, described below) one validator scores
-adapters on a hidden benchmark on its own disk:
+The contract file decides how. Under contract-v1.2 (contract.json) a competition runs every week: a
+submission is a paid commitment, scored by each validator on documents it draws from a hidden benchmark on its
+own disk, and each hotkey is paid for its best submission of the week (see "contract-v1.2" further down):
 
   python neurons/validator.py --netuid N --wallet.name validator --wallet.hotkey default \
       --benchmark /data/hidden/manifests/*.jsonl --model-dir /models/Qwen3-VL-8B-Instruct
+
+Under contract-v1.1 (contract-v1.1.json, described below) one validator scores adapters on a hidden
+benchmark in rounds of blocks, the same command with --contract contract-v1.1.json.
 
 Under contract-v2 (contract-v2.json; docs/rounds.md) every round has a public exam that opens after
 the submission deadline, validators publish their scores, and weights pay for proven progress:
@@ -12,7 +16,7 @@ the submission deadline, validators publish their scores, and weights pay for pr
   python neurons/validator.py --contract contract-v2.json --netuid N --wallet.name validator \
       --exams /data/exams --model-dir /models/Qwen3-VL-8B-Instruct
 
-A round lasts contract.round_blocks blocks and uses one fixed sample of the benchmark, so every
+Under contract-v1.1, a round lasts contract.round_blocks blocks and uses one fixed sample of the benchmark, so every
 adapter in a round is scored on the same documents; if the pool's files, the contract, the scorer's
 files or the subnet change mid-round, the round starts over. The plain base model is scored too.
 
@@ -45,8 +49,8 @@ Failures that may pass are retried; one scores nothing for the round once it has
 contract.max_retry_blocks, counted from the last pass in which every request of the same kind (reads,
 or downloads) failed, and requests of that kind have worked for others since. Problems on this
 machine never count against a miner. State lives in
---state-dir/state.json (aggregate scores only, never per-document results; do not publish it) and
-is tied to one network and subnet.
+--state-dir/state.json (under contract-v1.1 aggregate scores only; under contract-v1.2 also the per-document
+results of the weeks kept; never publish it) and is tied to one network and subnet.
 
 With --status-url the validator also sends a heartbeat, signed by its hotkey, to that address every 30
 seconds: its state, the round, the evaluation under way and the last result (pecunia/status.py). Nothing else
@@ -75,10 +79,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # runs from a chec
 
 from pecunia import benchmark, chain as chains, contract as contracts, prompt, scoring, weights  # noqa: E402
 from pecunia import exam as exams, model_files, penalties, report as reports, rounds, signer as signers  # noqa: E402
-from pecunia import __version__, status as statuses  # noqa: E402
+from pecunia import __version__, status as statuses, weekly  # noqa: E402
 from pecunia.adapter import REQUIRED, AdapterError, check, max_weights_bytes, sha256_file  # noqa: E402
 from pecunia.commitment import Submission  # noqa: E402
-from pecunia.evaluation import check_versions, evaluate, examine  # noqa: E402
+from pecunia.evaluation import check_versions, evaluate, examine, score_week  # noqa: E402
 from pecunia.hub import FetchError, HfHub, LocalHub, Resolved  # noqa: E402
 from pecunia.inference import AdapterRejected, BenchmarkUnreadable, EchoEngine, EngineFailure, VLLMEngine  # noqa: E402
 
@@ -151,6 +155,9 @@ class State:
         self.settled_round = data.get("settled_round")  # last round whose weights were worked out
         self.prints = data.get("prints", {})          # package -> [commitment block, hotkey], once checked for copies
         self.copies = data.get("copies", {})          # package -> the earlier package it copies, and how much of it
+        # contract-v1.2 only. Per-document results of the weeks kept are in it: keep it private.
+        self.weeks = data.get("weeks", {})            # week -> its documents, the base model's results and its packs
+        self.receipts_upto = data.get("receipts_upto")  # the last block whose receipts were read
         self.secret = data.get("secret") or secrets.token_hex(16)  # seeds what only this validator may predict
 
     def save(self) -> None:
@@ -161,7 +168,7 @@ class State:
         fields = ("chain", "round", "fingerprint", "results", "failures", "retries", "evaluated", "attempts", "reads_ok",
                   "downloads_ok", "late", "resolved", "held", "first_seen", "origin", "ghosts", "records", "recent",
                   "settled", "weights", "exam", "read_at", "ledger", "strikes", "cooldowns", "struck", "runs",
-                  "settled_round", "prints", "copies", "secret")
+                  "settled_round", "prints", "copies", "weeks", "receipts_upto", "secret")
         descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.chmod(tmp, 0o600)  # also when an older release left the file readable
         with os.fdopen(descriptor, "w", encoding="utf-8") as f:
@@ -1582,6 +1589,474 @@ def round_step(chain, hub, engine, contract, netuid: int, source, store, state: 
     return send_weights(chain, state, dry_run)
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# contract-v1.2 (pecunia/weekly.py): a competition every week, of paid submissions, scored by this validator on
+# documents it draws from its own hidden pool.
+#
+#   receipts   every paid commitment on the contract's channel is one pack, read from its receipt in chain order. A
+#              hotkey's packs past submissions_per_day in a UTC day are refused, and so are copies of another
+#              hotkey's earlier package: the same weights, or a copy duplicates.py finds once it is downloaded
+#   exam       the base model first, then the week's packs in chain order, each on the week's exam. A pack that is
+#              its hotkey's best so far is also run on the week's confirmation documents before its download is
+#              deleted; nobody is shown those scores before the week settles
+#   settle     once the week has closed and every pack in it is scored, or at the latest LATE_SECONDS after its settle
+#              time without the packs not run by then, each hotkey counts with its best pack, by its
+#              confirmation score. A best pack that copies an earlier package of another hotkey, or answers exactly
+#              as one did, counts for nothing. Shares go to hotkeys beating the base model by more than the margin
+#              and are set until the next week settles; if none does, the shares of the last week that paid stay
+# ---------------------------------------------------------------------------------------------------------------
+
+RECEIPT_BLOCKS = 600  # blocks of receipts read in one call to the chain; what was read is saved after each
+WEEKS_KEPT = 3        # weeks the state keeps: the open one, the one settling and the last settled
+RETRY_SECONDS = 300   # a pack that has to wait is tried again this long after, in the same pass or the next
+LATE_SECONDS = 43200  # a week settles at the latest this long after its settle time, without the packs not run yet
+
+
+def require_past_blocks(chain, contract) -> None:
+    """contract-v1.2 reads submissions from the receipts of past blocks: from the start of the week under way, and
+    from where it stopped after a stop. Stop now, with a clear message, if the node no longer holds the state of a
+    block a week old, as a pruned node does not."""
+    old = max(1, chain.block() - contract.round_seconds // chains.BLOCK_SECONDS)
+    try:
+        chain.paid_commitments(old, old, contract.submission_channel)
+    except Exception as exc:
+        raise SystemExit(f"{contract.version} reads paid submissions from the events of past blocks, and the chain "
+                         f"node cannot serve block {old}, a week old ({str(exc)[:200]}). Use an archive node, which "
+                         "keeps the state of every block: --chain-endpoint (and --check-endpoint, if set)") from None
+
+
+def in_order(pack: dict) -> tuple[int, int]:
+    return pack["block"], pack["event"]
+
+
+def week_record(chain, state: State, contract, pool: list, netuid: int, week: int) -> dict:
+    """The record of `week`, made when first needed: its documents are drawn then, and kept by id. The draw is
+    seeded with the hash of the last block at or before the week's start, so nobody knows them before."""
+    record = state.weeks.get(str(week))
+    if record is None:
+        salt = chain.block_hash(chain.block_at(weekly.week_start(contract, week)))
+        exam, confirm = weekly.draw(contract, pool, netuid, week, salt)
+        record = state.weeks[str(week)] = {"exam": [d.id for d in exam], "confirm": [d.id for d in confirm],
+                                           "fingerprint": None, "base": None, "packs": {}, "settled": None}
+        log.info("week %d (from %s): %d exam and %d confirmation documents drawn", week,
+                 rounds.utc(weekly.week_start(contract, week)), len(exam), len(confirm))
+    return record
+
+
+def add_pack(contract, record_of, receipt: chains.PaidCommitment) -> None:
+    """Queue the pack a receipt paid for in the week of its block. Past its hotkey's paid submissions of that UTC
+    day it is refused, and a commitment that names no package scores nothing; both still count as paid. A receipt
+    for less than the fee is no submission."""
+    if receipt.tao < contract.submission_fee:
+        log.info("a commitment of %s paid %d rao, less than the fee: not a submission", receipt.hotkey, receipt.tao)
+        return
+    when = receipt.time
+    week = weekly.week_of(contract, when)
+    record = record_of(week)
+    key = f"{receipt.block}-{receipt.event}"
+    if record is None or key in record["packs"] or record["settled"] is not None:
+        return  # before this validator's first week, read already, or (never: weeks settle once read) too late
+    day = weekly.day_of(when)
+    used = sum(1 for p in record["packs"].values() if p["hotkey"] == receipt.hotkey and p["day"] == day)
+    pack = {"block": receipt.block, "event": receipt.event, "seq": receipt.seq, "hotkey": receipt.hotkey,
+            "coldkey": receipt.coldkey, "tao": receipt.tao, "time": when, "day": day, "commitment": receipt.data,
+            "status": "queued", "refused": None, "error": None}
+    if used >= contract.submissions_per_day:
+        pack.update(status="refused", refused="over_daily_limit")
+        log.warning("%s paid for submission %d of a day that allows %d: refused, and not refunded", receipt.hotkey,
+                    used + 1, contract.submissions_per_day)
+        NOW.refused(receipt.hotkey, "over_daily_limit", pack=(receipt.block, receipt.event))
+    elif Submission.parse(receipt.data) is None:
+        fail(pack, "the commitment does not name a package")
+        log.warning("%s paid for a commitment that names no package: it scores nothing", receipt.hotkey)
+    else:
+        log.info("week %d: %s queued %s", week, receipt.hotkey, receipt.data)
+    record["packs"][key] = pack
+
+
+def read_receipts(chain, contract, state: State, record_of) -> None:
+    """Read the receipts of the blocks not read yet, up to the newest finalized one, and queue their packs. A first
+    start reads from the start of the week under way."""
+    head = chain.finalized()
+    if state.receipts_upto is None:
+        state.receipts_upto = chain.block_at(weekly.week_start(contract, weekly.week_of(contract, chain.time()))) - 1
+    behind = head - state.receipts_upto
+    if behind > RECEIPT_BLOCKS:
+        log.info("reading the receipts of %d blocks, %d to %d: a call to the chain for each block", behind,
+                 state.receipts_upto + 1, head)
+    while state.receipts_upto < head:
+        end = min(head, state.receipts_upto + RECEIPT_BLOCKS)
+        for receipt in chain.paid_commitments(state.receipts_upto + 1, end, contract.submission_channel):
+            add_pack(contract, record_of, receipt)
+        state.receipts_upto = end
+        state.save()
+        if behind > RECEIPT_BLOCKS:
+            log.info("receipts read up to block %d (%d to go)", end, head - end)
+
+
+def paid_today(state: State, now: int) -> dict:
+    """hotkey -> the paid submissions it made in the UTC day of `now`, refused ones included."""
+    day, counts = weekly.day_of(now), {}
+    for record in state.weeks.values():
+        for pack in record["packs"].values():
+            if pack["day"] == day:
+                counts[pack["hotkey"]] = counts.get(pack["hotkey"], 0) + 1
+    return counts
+
+
+def week_documents(contract, netuid: int, record: dict, documents: dict) -> tuple[list, list]:
+    """A week's exam and confirmation documents from the pool. If their files or the contract changed since the
+    week's scores were worked out, those scores are thrown away and worked out again."""
+    try:
+        exam, confirm = [documents[i] for i in record["exam"]], [documents[i] for i in record["confirm"]]
+    except KeyError as exc:
+        raise ValueError(f"document {exc} of the week is no longer in the pool: put it back, or the week cannot be "
+                         "scored") from None
+    weekly.check_documents(contract, exam)
+    weekly.check_documents(contract, confirm)
+    inputs = fingerprint(contract, netuid, exam + confirm)
+    if record["fingerprint"] not in (None, inputs):
+        log.warning("the week's documents or the contract changed: every score of the week is worked out again")
+        record["base"] = None
+        for pack in record["packs"].values():
+            if pack["status"] == "scored":
+                pack.update(status="queued", exam=None, score=None, confirm=None, confirmed=None)
+    record["fingerprint"] = inputs
+    return exam, confirm
+
+
+def run_base(engine, contract, record: dict, exam: list, confirm: list) -> None:
+    """Score the base model on the week's exam, then on its confirmation documents."""
+    NOW.begin("baseline", None, len(exam), [weekly.tier_of(d.entry) for d in exam])
+    scored = score_week(engine, None, exam, contract)
+    NOW.end(weekly.mean_score(scored), True, True, scores=[d["score"] for d in scored])
+    NOW.begin("confirm", None, len(confirm))
+    hidden = score_week(engine, None, confirm, contract)
+    NOW.end(None, True, True, shown=False)
+    record["base"] = {"exam": scored, "score": weekly.mean_score(scored), "confirm": hidden,
+                      "confirmed": weekly.mean_score(hidden)}
+    log.info("base model: %.4f on the exam, %.4f on the confirmation documents", record["base"]["score"],
+             record["base"]["confirmed"])
+
+
+def original_of(state: State, pack: dict) -> str | None:
+    """The hotkey whose earlier package this pack's copies: the first to commit the same weights, or the hotkey
+    duplicates.py found it copies. None if it copies nobody's."""
+    found = pack.get("package")
+    if found is None:
+        return None
+    owner = state.origin.get(found["sha256"])
+    if owner is not None and owner[1] != pack["hotkey"]:
+        return owner[1]
+    return copied_from(state, found["package"])
+
+
+def fail(pack: dict, error: str) -> None:
+    """A pack that scores nothing, for good: noted with why, and shown in the heartbeat as a "failed" result."""
+    pack.update(status="failed", error=error)
+    NOW.refused(pack["hotkey"], "failed", pack=in_order(pack))
+
+
+def refuse_copy(pack: dict, original: str) -> None:
+    pack.update(status="refused", refused="copy", copy_of=original)
+    log.warning("a pack of %s copies a package %s committed earlier: it scores nothing", pack["hotkey"], original)
+    NOW.refused(pack["hotkey"], "copy", original, pack=in_order(pack))
+
+
+def hub_down(hub, contract, state: State) -> bool:
+    """Whether Hugging Face itself seems down: a package read before cannot be read again now, for a reason that may
+    pass. Nothing to read again, or answers that tell nothing (a repo since deleted), are no sign of it."""
+    tried = 0
+    for week in sorted(state.weeks, key=int, reverse=True):
+        for pack in reversed(list(state.weeks[week]["packs"].values())):
+            if "package" not in pack or "since" in pack:
+                continue
+            if tried == 3:
+                return False
+            tried += 1
+            try:
+                hub.resolve(Submission.parse(pack["commitment"]), pack["hotkey"], max_weights_bytes(contract))
+            except FetchError as exc:
+                if exc.transient and not exc.local:
+                    return True
+            except Exception:  # an answer that tells nothing
+                pass
+            else:
+                return False
+    return False
+
+
+def fetch_failed(hub, contract, state: State, pack: dict, what: str, exc: FetchError, block: int) -> bool:
+    """A pack that could not be read or downloaded. One that may yet work (Hugging Face failing, a repo not public
+    yet) is tried again in later passes, until it has failed for max_retry_blocks while Hugging Face works for
+    others; a problem on this machine always is. Returns whether the pack is decided: then it scores nothing."""
+    if exc.local:
+        log.warning("%s: %s; a problem on this machine, trying again next pass", what, exc)
+        return False
+    if exc.transient or exc.unreadable:
+        since = pack.setdefault("since", block)
+        if block - since < contract.max_retry_blocks:
+            log.warning("%s: %s; trying again next pass", what, exc)
+            return False
+        if hub_down(hub, contract, state):
+            pack["since"] = block  # an outage blames nobody: the pack's time starts again
+            log.warning("%s: %s; Hugging Face itself seems down, trying again next pass", what, exc)
+            return False
+        fail(pack, f"Hugging Face kept failing for {block - since} blocks: {str(exc)[:200]}")
+    else:
+        fail(pack, str(exc)[:300])
+    log.warning("%s: scores nothing: %s", what, pack["error"])
+    return True
+
+
+def week_copies(gate, state: State, record: dict, name: str, folder: Path, hotkey: str, block: int) -> bool:
+    """duplicates.Gate's check of a downloaded package, by its receipt's block. Packages of the week already scored
+    that it shows to be copies are refused. Returns False if the check failed and is to be run again next pass;
+    after CHECK_ATTEMPTS failures the package goes on unchecked."""
+    try:
+        found = gate.check(state.prints, state.copies, name, folder, hotkey, block)
+    except Exception:
+        tries = gate.failures[name] = gate.failures.get(name, 0) + 1
+        if tries < CHECK_ATTEMPTS:
+            log.exception("the copy check of package %s failed (try %d of %d); it is tried again next pass",
+                          name[:12], tries, CHECK_ATTEMPTS)
+            return False
+        log.exception("the copy check of package %s failed %d times; it goes on unchecked", name[:12], tries)
+        state.prints.setdefault(name, [block, hotkey])
+        return True
+    gate.failures.pop(name, None)
+    for other in found:
+        for pack in record["packs"].values():
+            if pack.get("package", {}).get("package") == other and pack["status"] == "scored":
+                refuse_copy(pack, copied_from(state, other))
+    return True
+
+
+def run_pack(chain, hub, engine, contract, state: State, record: dict, key: str, exam: list, confirm: list,
+             work_dir: Path, gate) -> bool:
+    """Read, fetch and score one queued pack. Returns False if it is to wait: its grace period is not over, or
+    something failed that may pass."""
+    pack = record["packs"][key]
+    hotkey, submission = pack["hotkey"], Submission.parse(pack["commitment"])
+    what, block = f"{submission.repo}@{submission.revision[:12]} of {hotkey}", chain.block()
+    if "package" not in pack:
+        if block - pack["block"] < contract.publish_grace_blocks:
+            return False
+        try:
+            found = hub.resolve(submission, hotkey, max_weights_bytes(contract))
+        except FetchError as exc:
+            return fetch_failed(hub, contract, state, pack, what, exc, block)
+        except Exception as exc:  # whatever went wrong, one pack must not stop the pass
+            log.exception("reading %s failed", what)
+            fail(pack, f"unexpected error: {str(exc)[:300]}")
+            return True
+        pack.pop("since", None)
+        pack["package"] = dataclasses.asdict(found)
+        owner = state.origin.get(found.sha256)
+        if owner is None or (pack["block"], hotkey) < tuple(owner):
+            state.origin[found.sha256] = [pack["block"], hotkey]
+    name = pack["package"]["package"]
+    original = original_of(state, pack)
+    if original is not None:
+        refuse_copy(pack, original)
+        return True
+    for other in record["packs"].values():  # the same package of the same hotkey, scored already this week
+        if (other is not pack and other["hotkey"] == hotkey and other["status"] == "scored"
+                and other["package"]["package"] == name):
+            pack.update({k: other[k] for k in ("exam", "score", "confirm", "confirmed")}, status="scored")
+            log.info("%s: the same package as an earlier pack of it, %.4f", what, pack["score"])
+            # Its result is that pack's, shown again under this one. Nothing ran: documents=0 leaves the pace alone.
+            NOW.begin("exam", hotkey, len(exam), [weekly.tier_of(d.entry) for d in exam], pack=in_order(pack))
+            NOW.end(pack["score"], True, True, documents=0, scores=[d["score"] for d in pack["exam"]],
+                    base=[d["score"] for d in record["base"]["exam"]])
+            return True
+    best = max((p["score"] for p in record["packs"].values()
+                if p is not pack and p["hotkey"] == hotkey and p["status"] == "scored"), default=None)
+    package = Resolved(**pack["package"])
+    try:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        scratch = tempfile.TemporaryDirectory(dir=work_dir)
+    except OSError as exc:
+        log.warning("%s: local error %s; trying again next pass", what, str(exc)[:200])
+        return False
+    with scratch:
+        try:
+            require_room(Path(scratch.name), package)
+            folder = hub.download(submission, package, Path(scratch.name) / "adapter")
+        except FetchError as exc:
+            return fetch_failed(hub, contract, state, pack, what, exc, block)
+        pack.pop("since", None)
+        try:
+            check(folder, contract)
+        except AdapterError as exc:
+            fail(pack, f"package: {str(exc)[:300]}")
+            log.warning("%s: scores nothing: %s", what, pack["error"])
+            return True
+        except OSError as exc:
+            log.warning("%s: local error %s; trying again next pass", what, str(exc)[:200])
+            return False
+        if gate is not None:
+            if not week_copies(gate, state, record, name, folder, hotkey, pack["block"]):
+                return False
+            original = original_of(state, pack)
+            if original is not None:
+                refuse_copy(pack, original)
+                return True
+        if record["base"] is None:  # the week's first pack to run: the base model runs first, on the same documents
+            run_base(engine, contract, record, exam, confirm)
+            state.save()
+        shown = True  # the exam's result is shown; the confirmation's, failed or not, is not
+        NOW.begin("exam", hotkey, len(exam), [weekly.tier_of(d.entry) for d in exam], pack=in_order(pack))
+        try:
+            scored = score_week(engine, folder, exam, contract)
+            NOW.end(weekly.mean_score(scored), True, True, scores=[d["score"] for d in scored],
+                    base=[d["score"] for d in record["base"]["exam"]])
+            hidden = None
+            if best is None or weekly.mean_score(scored) > best:  # its best so far: confirmed now, while it is here
+                shown = False
+                NOW.begin("confirm", hotkey, len(confirm), pack=in_order(pack))
+                hidden = score_week(engine, folder, confirm, contract)
+                NOW.end(None, True, True, shown=False)
+        except EngineFailure:
+            raise
+        except BenchmarkUnreadable as exc:
+            NOW.end(None, False, False, shown=shown)
+            log.warning("%s: the benchmark could not be read: %s; trying again next pass", what, str(exc)[:200])
+            return False
+        except AdapterRejected as exc:  # the engine could not load it: the adapter's fault, and final
+            NOW.end(None, False, False, shown=shown)
+            fail(pack, f"evaluation failed: {str(exc)[:300]}")
+            log.warning("%s: scores nothing: %s", what, pack["error"])
+            return True
+        except Exception as exc:  # out of memory, a bug: nothing that proves the adapter at fault
+            NOW.end(None, False, False, shown=shown)
+            log.exception("evaluating %s failed", what)
+            pack["attempts"] = pack.get("attempts", 0) + 1
+            if pack["attempts"] < EVALUATION_ATTEMPTS:
+                return False
+            fail(pack, f"evaluation failed: {str(exc)[:300]}")
+            return True
+    pack.update(status="scored", exam=scored, score=weekly.mean_score(scored), confirm=hidden,
+                confirmed=None if hidden is None else weekly.mean_score(hidden))
+    log.info("%s scores %.4f%s", what, pack["score"], "" if hidden is None else ", its best so far: confirmed")
+    return True
+
+
+def first_of(state: State, pack: dict) -> tuple[int, int, int]:
+    """Where a pack stands among the earlier ones: from the block its hotkey first committed its weights in (a package
+    submitted again keeps its first place), then by its own place on chain."""
+    owner = state.origin.get(pack["package"]["sha256"]) if pack.get("package") else None
+    first = owner[0] if owner is not None and owner[1] == pack["hotkey"] else pack["block"]
+    return first, pack["block"], pack["event"]
+
+
+def settle_week(contract, state: State, week: int, record: dict) -> None:
+    """Work out the shares of a week that is over and fully scored, and make them the weights to set. If no hotkey
+    beats the base model by the margin, the shares of the last week that paid stay."""
+    packs = sorted(record["packs"].values(), key=in_order)
+    for pack in packs:  # copies found after they were scored
+        original = original_of(state, pack) if pack["status"] == "scored" else None
+        if original is not None:
+            refuse_copy(pack, original)
+    scored = [p for p in packs if p["status"] == "scored"]  # what each best pack is compared with, fixed beforehand
+    base, entries = record["base"], {}
+    for hotkey in sorted({p["hotkey"] for p in scored}):
+        # A pack is confirmed as it is scored if it beats its hotkey's packs scored before it, so the best confirmed
+        # pack is the hotkey's best, unless a better one was refused as a copy after it was scored.
+        mine = [p for p in scored if p["hotkey"] == hotkey and p["confirm"] is not None]
+        if not mine:
+            continue
+        top = max(p["score"] for p in mine)
+        best = next(p for p in mine if p["score"] == top)
+        twin = next((p for p in scored if p["hotkey"] != hotkey and first_of(state, p) < first_of(state, best)
+                     and weekly.same_answers(best["exam"] + best["confirm"], p["exam"] + (p["confirm"] or []),
+                                             base["exam"] + base["confirm"])), None)
+        if twin is not None:
+            log.warning("week %d: the best pack of %s answers exactly as an earlier pack of %s", week, hotkey,
+                        twin["hotkey"])
+            refuse_copy(best, twin["hotkey"])
+            continue
+        best["entry"], entries[hotkey] = True, best["confirmed"]
+    shares = weekly.shares(contract, entries, base["confirmed"]) if entries else {}
+    record["settled"] = {"entries": entries, "base": base["confirmed"] if base else None, "shares": shares}
+    if shares:
+        state.settled = shares
+        log.info("week %d settled: shares %s", week, {h: round(s, 4) for h, s in shares.items()})
+    else:
+        log.info("week %d settled: no hotkey beats the base model by the margin; the last shares stay", week)
+    state.settled_round = week
+
+
+def settle_due(chain, contract, state: State) -> None:
+    """Settle, in order, the weeks that closed before the last block whose receipts were read and have no pack left
+    to score. A week waits for the packs it queued until LATE_SECONDS after its settle time; those not run by then
+    score nothing, and what they paid is not refunded, so a queue longer than the validator can run holds a week
+    back that long at most."""
+    read = weekly.week_of(contract, chain.timestamp(state.receipts_upto))
+    for week in sorted(state.weeks, key=int):
+        record = state.weeks[week]
+        if record["settled"] is not None:
+            continue
+        if int(week) >= read:
+            return
+        queued = [p for p in record["packs"].values() if p["status"] == "queued"]
+        if queued:
+            if chain.time() < weekly.settle_time(contract, int(week)) + LATE_SECONDS:
+                return
+            for pack in queued:
+                fail(pack, "not run before the week had to settle")
+            log.warning("week %s: %d packs were not run before it had to settle; they score nothing", week,
+                        len(queued))
+        if chain.time() > weekly.settle_time(contract, int(week)):
+            log.warning("week %s settles after its settle time, %s", week,
+                        rounds.utc(weekly.settle_time(contract, int(week))))
+        settle_week(contract, state, int(week), record)
+        state.save()
+
+
+def week_step(chain, hub, engine, contract, netuid: int, pool: list, state: State, work_dir: Path,
+              dry_run: bool = False, gate=None) -> dict[int, float]:
+    """One pass of contract-v1.2. Before each pack: read new receipts, settle the weeks that are due and set the
+    weights of the last one settled. Then score the first queued pack in chain order; the pass ends when none is
+    left to try. A pack that has to wait is tried again RETRY_SECONDS later. With `gate` (duplicates.Gate) every
+    package is checked for copies once it is downloaded."""
+    NOW.resume(weekly.week_of(contract, chain.time()))
+    documents = {d.id: d for d in pool}
+
+    def record_of(week: int) -> dict | None:
+        if state.weeks and week < min(map(int, state.weeks)):
+            return None  # before the first week this validator read in full
+        return week_record(chain, state, contract, pool, netuid, week)
+
+    record_of(weekly.week_of(contract, chain.time()))
+    waiting: dict = {}  # (week, key) -> when a pack was set aside in this pass
+    while True:
+        read_receipts(chain, contract, state, record_of)
+        settle_due(chain, contract, state)
+        weights = send_weights(chain, state, dry_run)
+        NOW.set(round_index=weekly.week_of(contract, chain.time()))
+        NOW.week(state.settled_round, paid_today(state, chain.time()))
+        now = time.monotonic()
+        queued = sorted(((pack, week, key) for week, record in state.weeks.items() if record["settled"] is None
+                         for key, pack in record["packs"].items() if pack["status"] == "queued"
+                         and ((week, key) not in waiting or now - waiting[(week, key)] >= RETRY_SECONDS)),
+                        key=lambda item: in_order(item[0]))
+        if not queued:
+            break
+        _, week, key = queued[0]
+        record = state.weeks[week]
+        exam, confirm = week_documents(contract, netuid, record, documents)
+        NOW.set(round_index=int(week))
+        if not run_pack(chain, hub, engine, contract, state, record, key, exam, confirm, work_dir, gate):
+            waiting[(week, key)] = time.monotonic()
+        state.save()
+    for week in sorted(state.weeks, key=int)[:-WEEKS_KEPT]:
+        if state.weeks[week]["settled"] is not None:
+            del state.weeks[week]
+    state.save()
+    return weights
+
+
 def check_pool(pool: list) -> None:
     """Stop if the pool is empty or page or OCR files are missing; warn about documents without OCR."""
     if not pool:
@@ -1623,7 +2098,8 @@ def main(argv=None) -> int:
     parser.add_argument("--wallet.name", dest="wallet_name", default="default")
     parser.add_argument("--wallet.hotkey", dest="wallet_hotkey", default="default")
     parser.add_argument("--wallet.path", dest="wallet_path", default="~/.bittensor/wallets")
-    parser.add_argument("--benchmark", nargs="+", help="contract-v1: manifest .jsonl files of the hidden pool")
+    parser.add_argument("--benchmark", nargs="+",
+                        help="contract-v1.1 and contract-v1.2: manifest .jsonl files of the hidden pool")
     parser.add_argument("--exams", help="contract-v2: folder with one exam per round, <round>/exam.json")
     parser.add_argument("--reports", help="contract-v2: folder of published reports (default: <state-dir>/published)")
     parser.add_argument("--audit", action="store_true",
@@ -1639,7 +2115,8 @@ def main(argv=None) -> int:
     parser.add_argument("--signer", help="Unix socket of a signer process (neurons/signer.py) that holds the hotkey; "
                                          "the validator then opens no wallet file")
     parser.add_argument("--check-endpoint", help="ws:// or wss:// address of a second node: contract-v2 rounds "
-                                                 "use the chain's past only where both nodes agree on it")
+                                                 "and contract-v1.2 receipts use the chain's past only where both "
+                                                 "nodes agree on it")
     parser.add_argument("--status-url", default=os.environ.get("PECUNIA_STATUS_URL"),
                         help="send a status heartbeat signed by the hotkey to this address (https recommended: "
                              "it is signed, not encrypted) every 30 seconds: the "
@@ -1661,6 +2138,7 @@ def main(argv=None) -> int:
     if netuid is None:
         parser.error("--netuid is required until contract.json names the subnet")
     by_rounds = isinstance(contract, contracts.ContractV2)
+    by_weeks = isinstance(contract, contracts.WeeklyContract)
     if by_rounds and not args.exams:
         parser.error(f"{contract.version} needs --exams: the folder the round's exams are in")
     if not by_rounds and not args.benchmark:
@@ -1671,7 +2149,7 @@ def main(argv=None) -> int:
         parser.error("--echo-engine and --local-hub are for dry runs: add --fake-chain or --dry-run")
     network = "fake" if args.fake_chain else args.network or contract.network
     trial = "-dry-run" if (args.dry_run or args.echo_engine or args.local_hub) and not args.fake_chain else ""
-    kind = "-rounds" if by_rounds else ""  # the two contracts keep different state: never one folder for both
+    kind = "-rounds" if by_rounds else "-weeks" if by_weeks else ""  # each contract keeps its state in its own folder
     state_dir = Path(args.state_dir or f"~/.pecunia/validator/{network}-{netuid}{kind}{trial}").expanduser()
     state_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(state_dir, 0o700)
@@ -1683,6 +2161,10 @@ def main(argv=None) -> int:
         parser.error(f"{state_dir} holds the state of a contract-v1 validator: use another --state-dir")
     if not by_rounds and state.exam:
         parser.error(f"{state_dir} holds the state of a contract-v2 validator: use another --state-dir")
+    if by_weeks and state.round is not None:
+        parser.error(f"{state_dir} holds the state of a contract-v1.1 validator: use another --state-dir")
+    if not by_weeks and (state.weeks or state.receipts_upto is not None):
+        parser.error(f"{state_dir} holds the state of a contract-v1.2 validator: use another --state-dir")
     if by_rounds and state.exam.get("season", season_of(contract)) != season_of(contract):
         parser.error(f"{state_dir} holds the state for {state.exam['season']}; a new base model is a new season: "
                      "use another --state-dir")
@@ -1693,6 +2175,11 @@ def main(argv=None) -> int:
     else:
         pool = benchmark.load_pool(args.benchmark)
         check_pool(pool)
+        if by_weeks:
+            try:  # every week draws the same number of documents of each tier from the pool
+                weekly.draw(contract, pool, netuid, 0)
+            except ValueError as exc:
+                parser.error(str(exc))
         log.info("benchmark: %d documents; contract %s; scorer files %s", len(pool), contract.version,
                  scoring.contract_hashes())
 
@@ -1722,6 +2209,8 @@ def main(argv=None) -> int:
     if client:
         chain = signers.SignedChain(chain, client)
         log.info("signing through %s for %s; no wallet is opened here", args.signer, chain.hotkey)
+    if by_weeks:
+        require_past_blocks(chain, contract)
     if args.status_url:
         try:
             beat = statuses.Heartbeat(args.status_url, NOW, chain.hotkey, __version__, chain.sign_status)
@@ -1749,6 +2238,8 @@ def main(argv=None) -> int:
             if by_rounds:
                 round_step(chain, hub, engine, contract, netuid, source, store, state, args.dry_run, args.audit,
                            gate)
+            elif by_weeks:
+                week_step(chain, hub, engine, contract, netuid, pool, state, state_dir / "tmp", args.dry_run, gate)
             else:
                 step(chain, hub, engine, contract, netuid, pool, state, state_dir / "tmp", args.dry_run, gate)
         except EngineFailure:

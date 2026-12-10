@@ -12,7 +12,7 @@ from pecunia import contract as contracts, workspace  # noqa: F401  workspace: f
 from pecunia.adapter import DTYPE_BYTES
 import qc  # noqa: E402
 
-CONTRACT = contracts.load()
+CONTRACT = contracts.load(contracts.V1_PATH)
 EXAMPLES = qc.SCHEMA_DIR / "examples"
 MODULES = [f"model.language_model.layers.{i}.{name}" for i in range(2) for name in ("self_attn.q_proj", "mlp.down_proj")]
 

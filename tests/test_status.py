@@ -150,15 +150,68 @@ def test_states_and_the_end_of_an_error():
     lambda b: b["last_result"].update(score_micro=0.5),
     lambda b: b["last_result"].update(full=1),
     lambda b: b["last_result"].pop("ok"),
-    lambda b: b.update(paid_today={MINER: 2}),               # nothing sends it yet
+    lambda b: b.update(paid_today={MINER: 4}),               # more than a day allows
+    lambda b: b.update(paid_today={"alice": 1}),             # not an address
+    lambda b: b.update(paid_today=[MINER]),
+    lambda b: b.update(settled_round=-1),
+    lambda b: b["job"].update(tiers=[0, 1]),                 # tiers run from 1
+    lambda b: b["job"].update(tiers=[1, 21]),
+    lambda b: b["job"].update(scores_micro=[1]),             # scores need their tiers...
+    lambda b: b["job"].update(tiers=[1, 2], scores_micro=[1]),   # ...one for each
+    lambda b: b["job"].update(base_scores_micro=[1]),        # a result's field
+    lambda b: b["last_result"].update(tiers=[1] * 65),       # at most 64 documents
+    lambda b: b["last_result"].update(tiers=[1], scores_micro=[1_000_001]),
+    lambda b: b["last_result"].update(average_micro=0.5),
+    lambda b: b["last_result"].update(days=0),
+    lambda b: b["last_result"].update(days=8),
+    lambda b: b["last_result"].update(refused="over_daily_limit", copy_of=MINER),
     lambda b: b["last_result"].update(refused="slow"),       # a reason that is not one
     lambda b: b["last_result"].update(copy_of=MINER),        # an original named for no copy
     lambda b: b["last_result"].update(refused="copy", copy_of="alice/adapter"),
+    lambda b: b["last_result"].update(refused="failed", copy_of=MINER),   # only a copy names an original
+    lambda b: b["job"].update(committed_block=120),                   # a pack is named by both its numbers...
+    lambda b: b["last_result"].update(event=3),             # ...or by neither
+    lambda b: b["job"].update(committed_block=120, event=-1),
+    lambda b: b["job"].update(committed_block="120", event=3),
+    lambda b: b["last_result"].update(committed_block=120, event=True),
+    lambda b: b["last_result"].update(committed_block=120, event=(1 << 20) + 1),
 ])
 def test_check_refuses_anything_else(change):
     body = good()
     change(body)
     assert not status.check(body)
+
+
+def test_a_weekly_heartbeat_lists_a_packs_documents_and_the_days_paid_submissions():
+    clock, other, idle = Clock(), ss58(3), ss58(4)
+    now = status.Status(clock)
+    now.resume(2971)
+    now.week(2970, {MINER: 4, other: 1, idle: 0})
+    now.begin("baseline", None, 4, [1, 1, 2, 2])
+    now.end(0.25, True, True, scores=[0.1, 0.2, 0.3, 0.4])
+    now.begin("exam", MINER, 4, [1, 1, 2, 2], pack=(120, 3))   # the pack paid for by the 4th event of block 120
+    body = now.body(VALIDATOR, "0.2.0", clock())
+    assert status.check(body) and body["job"]["tiers"] == [1, 1, 2, 2] and body["job"]["scores_micro"] == [None] * 4
+    assert (body["job"]["committed_block"], body["job"]["event"]) == (120, 3)
+    now.end(0.5, True, True, scores=[0.5, 0.5, 0.25, 0.75], base=[0.1, 0.2, 0.3, 0.4])
+    now.begin("confirm", MINER, 4, pack=(120, 3))
+    assert now.state == "confirming" and status.check(now.body(VALIDATOR, "0.2.0", clock()))
+    now.end(None, True, True, shown=False)                   # a confirmation's result is never shown
+    body = now.body(VALIDATOR, "0.2.0", clock())
+    assert status.check(body)
+    assert body["paid_today"] == {MINER: 3, other: 1} and body["settled_round"] == 2970   # at most 3 are shown
+    assert body["last_result"] == {
+        "round": 2971, "kind": "exam", "miner": MINER, "score_micro": 500_000, "full": True, "ok": True,
+        "finished_at": clock.t, "tiers": [1, 1, 2, 2], "scores_micro": [500_000, 500_000, 250_000, 750_000],
+        "days": 1, "average_micro": 500_000, "base_scores_micro": [100_000, 200_000, 300_000, 400_000],
+        "base_average_micro": 250_000, "committed_block": 120, "event": 3}
+    now.refused(other, "over_daily_limit", pack=(130, 0))
+    body = now.body(VALIDATOR, "0.2.0", clock())
+    assert status.check(body) and (body["last_result"]["committed_block"], body["last_result"]["event"]) == (130, 0)
+    now.refused(other, "failed", pack=(140, 2))                # a pack that scores nothing for good
+    body = now.body(VALIDATOR, "0.2.0", clock())
+    assert status.check(body) and body["last_result"]["refused"] == "failed" and "copy_of" not in body["last_result"]
+    assert "settled_round" not in status.Status(clock).body(VALIDATOR, "0.2.0", clock())   # only once it is known
 
 
 def test_heartbeats_are_signed_and_each_is_newer_than_the_last():

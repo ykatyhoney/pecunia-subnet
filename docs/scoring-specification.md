@@ -1,4 +1,4 @@
-# Scoring Specification (score-v1)
+# Scoring Specification (score-v1 and score-v1.1)
 
 How validators turn a model's output into a score. The reference implementation is [pecunia/scoring.py](../pecunia/scoring.py), with tests in [tests/test_scoring.py](../tests/test_scoring.py). The output format and the annotation rules (what counts as printed, signs, units) are the prompt's: `SKELETON` and `SYSTEM` in [pecunia/prompt.py](../pecunia/prompt.py). The invoice-v1 schema file and `qc.py` that the scorer loads are in pecunia-datasets, which is private to the subnet owner. This document only covers how outputs are compared with the ground truth.
 
@@ -149,7 +149,7 @@ python -m pytest tests   # tests
 
 ## 13. Versioning
 
-This is **score-v1**. Any change to rules, weights or thresholds gets a new version, announced before the round that uses it. Every report states the version it was scored with.
+This is **score-v1**, with its per-document form **score-v1.1** (§15). Any change to rules, weights or thresholds gets a new version, announced before the round or week that uses it. Every report states the version it was scored with.
 
 The scores also depend on the invoice-v1 schema and `qc.py` from pecunia-datasets. Each report records the hashes of those two files as the scorer loaded them, so results scored against different revisions can be told apart, and a validator starts its round over when they change (the change takes effect when it restarts). The contract does not pin a pecunia-datasets revision (submission-contract.md §8).
 
@@ -159,3 +159,14 @@ The scores also depend on the invoice-v1 schema and `qc.py` from pecunia-dataset
 - **Field weights within header and VAT:** a first judgement; review them after the first rounds.
 - **Document variants:** a scanned or photographed invoice and its PDF currently count as separate documents. They could instead be weighted as one invoice.
 - **Partial credit for amounts:** amounts are exact to the cent, with no credit for near misses.
+
+## 15. score-v1.1 (contract-v1.2)
+
+contract-v1.2 ([weekly.md](weekly.md)) scores every document on its own, and a submission by the mean of its documents' scores. score-v1.1 keeps every rule of score-v1 that applies to one document (§2 to §8, and the per-document speed of §10) and leaves out what needs a whole benchmark:
+
+- **A document's score** is the weighted mean of its five document categories and its speed, with score-v1's weights (line items 30, header 20, VAT 15, math 15, JSON 5, speed 5), over the categories that apply to it. Its speed is §10's per-document value times its accuracy.
+- **Generalization (§9) is not used:** it measures the slices of a whole benchmark, which one document does not have.
+- **A submission's score** is the plain mean of its documents' scores: on a week's exam every document weighs the same, whatever its tier.
+- **Right or not.** A document counts as right when its accuracy (§9, step 1) is 1. That, and a digest of the answer, are used only by the copy check of [weekly.md](weekly.md) §5.
+
+Code: `document_score()` and `answer_digest()` in [pecunia/scoring.py](../pecunia/scoring.py), and `score_week()` in [pecunia/evaluation.py](../pecunia/evaluation.py). contract-v1.2 names it in `scorer_version`, and the code's `SCORER_V11` must match.

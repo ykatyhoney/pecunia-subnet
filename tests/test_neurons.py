@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pecunia import benchmark, status, weights
+from pecunia import benchmark, contract as contracts, status, weights
 from pecunia.adapter import sha256_file
 from pecunia.chain import FakeChain, Neuron
 from pecunia.commitment import Submission
@@ -29,6 +29,12 @@ def load(name):
 
 
 miner, validator = load("miner"), load("validator")
+
+
+@pytest.fixture(autouse=True)
+def daily_contract(monkeypatch):
+    """These tests are of contract-v1.1: here the command line defaults to it."""
+    monkeypatch.setattr(contracts, "DEFAULT_PATH", contracts.V1_PATH)
 
 
 @pytest.fixture

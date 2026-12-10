@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pecunia import exam as exams, report as reports, signer
+from pecunia import contract as contracts, exam as exams, report as reports, signer
 from pecunia.chain import BittensorChain, ChainMismatch, CheckedChain, FakeChain, Neuron
 from tests.helpers import make_adapter
 
@@ -20,6 +20,12 @@ def load(path: str):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(autouse=True)
+def daily_contract(monkeypatch):
+    """The validators here follow contract-v1.1: the command line defaults to it."""
+    monkeypatch.setattr(contracts, "DEFAULT_PATH", contracts.V1_PATH)
 
 
 @pytest.fixture
