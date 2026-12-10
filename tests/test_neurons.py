@@ -17,7 +17,8 @@ from tests.helpers import CONTRACT, make_adapter, make_pool
 
 ROOT = Path(__file__).resolve().parents[1]
 SMALL = dataclasses.replace(CONTRACT, documents_per_round=10, round_blocks=1000)
-FIELDS = ("grand_total", "currency", "invoice_number", "invoice_date")  # blanked to make an answer worse
+# Blanked in this order to make an answer worse: each of the first three costs more than first_mover_margin.
+FIELDS = ("grand_total", "invoice_date", "invoice_number", "currency")
 
 
 def load(name):

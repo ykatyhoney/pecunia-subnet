@@ -1,5 +1,5 @@
 {
-  "version": "contract-v1",
+  "version": "contract-v1.1",
   "netuid": null,
   "network": "finney",
   "base_model": "Qwen/Qwen3-VL-8B-Instruct",
@@ -31,5 +31,5 @@
   "publish_grace_blocks": 25,
   "max_retry_blocks": 600,
   "max_evaluations_per_hotkey": 3,
-  "first_mover_margin": 0.005
+  "first_mover_margin": 0.015
 }

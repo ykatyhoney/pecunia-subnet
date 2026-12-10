@@ -126,7 +126,7 @@ python neurons/miner.py check ./adapter
 
 `check` is what validators run after download. It prints rank, module count, size, and the sha256 of `adapter_model.safetensors`. It refuses extra files, a rank above the contract, tensors that are not language-model LoRA A/B weights, and shapes that do not fit `module_shapes`.
 
-`miner.py evaluate` runs the validator's engine and scorer, which need the private schema and `qc.py`, so it stops on a miner's machine with `pecunia-datasets not found`. Measure your adapter on invoices you held out of training, against [scoring-specification.md](scoring-specification.md). The score-v1 categories are line items (0.30), header (0.20), VAT (0.15), math (0.15), generalization (0.10), JSON validity (0.05), and speed (0.05). To be paid in a round you must beat the base model, and every earlier submission, by more than `first_mover_margin` (0.005), on the hidden benchmark.
+`miner.py evaluate` runs the validator's engine and scorer, which need the private schema and `qc.py`, so it stops on a miner's machine with `pecunia-datasets not found`. Measure your adapter on invoices you held out of training, against [scoring-specification.md](scoring-specification.md). The score-v1 categories are line items (0.30), header (0.20), VAT (0.15), math (0.15), generalization (0.10), JSON validity (0.05), and speed (0.05). To be paid in a round you must beat the base model, and every earlier submission, by more than `first_mover_margin` (0.015), on the hidden benchmark.
 
 ## 8. Submit
 
@@ -177,7 +177,7 @@ This prints the commitment validators see for this hotkey, and how many blocks a
 - **Dropping a package forgets its block.** A package you replace (and that is not kept as a ghost) ranks at its new block if you commit it again later.
 - **Keep your repos public and intact,** including those of replaced submissions. Don't delete them or rewrite their history: validators fetch your revisions every round, and a ghost whose repo cannot be read scores nothing that round.
 - **Keep the repo id short.** The commitment must fit 128 bytes, which leaves about 54 characters for the repo id. Each half is a Hugging Face name: it starts and ends with a letter or digit, and it contains no `--`, `..`, or `.git` ending.
-- **To earn,** beat the base model and every earlier submission by more than the margin (0.005). You are paid in proportion to how much you raised the best score. A copy of someone else's weights is not paid, even if you re-save the file so the hash changes: you still have to beat the original by the margin.
+- **To earn,** beat the base model and every earlier submission by more than the margin (0.015). You are paid in proportion to how much you raised the best score. A copy of someone else's weights is not paid, even if you re-save the file so the hash changes: you still have to beat the original by the margin.
 - **Mind the time budgets.** A batch of documents may take 30 s (`max_seconds_per_document`) per document in it, and all of an adapter's documents 1,800 s (`max_seconds_per_evaluation`). An adapter that rambles uses up its batch's time, and documents still running or not yet started when a budget runs out score nothing.
 
 ## Troubleshooting

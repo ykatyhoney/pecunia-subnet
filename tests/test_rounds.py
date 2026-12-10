@@ -10,7 +10,7 @@ from tests.helpers import CONTRACT, CONTRACT_V2
 
 
 def test_the_version_decides_which_contract_a_file_is(tmp_path):
-    assert isinstance(CONTRACT, contracts.Contract) and CONTRACT.version == "contract-v1"
+    assert isinstance(CONTRACT, contracts.Contract) and CONTRACT.version == "contract-v1.1"
     assert isinstance(CONTRACT_V2, contracts.ContractV2) and CONTRACT_V2.version == "contract-v2.1"
     data = json.loads(contracts.V2_PATH.read_text(encoding="utf-8"))
     for change in ({"round_blocks": 7200}, {"first_mover_margin": 0.005}):  # contract-v1 fields are not v2 fields
