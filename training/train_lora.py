@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import re
+import secrets
 import shutil
 import sys
 from pathlib import Path
@@ -122,12 +123,16 @@ def main(argv=None) -> int:
     parser.add_argument("--epochs", type=float, default=2)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--accumulation", type=int, default=8, help="gradient accumulation steps (batch size is 1)")
+    parser.add_argument("--seed", type=int, help="seed of the adapter's first weights and of training; a new one "
+                                               "each run unless given")
     args = parser.parse_args(argv)
+    if args.seed is not None and not 0 <= args.seed < 2 ** 32:
+        parser.error("--seed must be from 0 to 2**32 - 1")
 
     import torch
     from datasets import Dataset, Image as ImageFeature, List as ListFeature
     from peft import LoraConfig
-    from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
+    from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig, set_seed
     from trl import SFTConfig, SFTTrainer
 
     contract = contracts.load(args.contract)
@@ -161,6 +166,8 @@ def main(argv=None) -> int:
     if len(matched) != expected:
         print(f"warning: the pattern matched {len(matched)} modules; the contract's model has {expected}")
     print(f"adapting {len(matched)} language-model modules at rank {args.rank}")
+    seed = secrets.randbelow(2 ** 32) if args.seed is None else args.seed
+    print(f"seed {seed} (--seed {seed} repeats this run)")
     model.name_or_path = contract.base_model  # recorded as base_model_name_or_path in adapter_config.json
     lora = LoraConfig(r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
                       target_modules=contract.lora_module_pattern)  # language-model linear layers only
@@ -170,7 +177,10 @@ def main(argv=None) -> int:
         num_train_epochs=args.epochs, learning_rate=args.learning_rate, lr_scheduler_type="cosine",
         warmup_ratio=0.03, bf16=True, gradient_checkpointing=True,
         gradient_checkpointing_kwargs={"use_reentrant": False}, save_steps=500, save_total_limit=2,
-        report_to="none")
+        report_to="none", seed=seed)
+    # the default seeds (torch's at start-up, the trainer's 42) are everyone's: without a seed of its own, every run
+    # of this script would start its adapter from the same weights
+    set_seed(seed)
     trainer = SFTTrainer(model=model, args=config, train_dataset=dataset, processing_class=processor, peft_config=lora)
     trainer.train()
     summary = save_package(trainer.model, out, contract)

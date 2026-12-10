@@ -17,6 +17,7 @@
 | [pecunia/report.py](../pecunia/report.py) | contract-v2: validator reports, the median of reports, disputes |
 | [pecunia/prompt.py](../pecunia/prompt.py) | prompt-v1: `SYSTEM`, `build()`, `load_image()` |
 | [pecunia/adapter.py](../pecunia/adapter.py) | Package checks from the safetensors header and `adapter_config.json`; the package hash |
+| [pecunia/duplicates.py](../pecunia/duplicates.py) | The copy check: sketches of each package's weight changes, compared with earlier packages of other hotkeys |
 | [pecunia/commitment.py](../pecunia/commitment.py) | The commit-v1 format and its hotkey-bound hash |
 | [pecunia/chain.py](../pecunia/chain.py) | `Chain` interface; `BittensorChain` (bittensor 11.3) and `FakeChain` |
 | [pecunia/hub.py](../pecunia/hub.py) | `HfHub` (uploads with huggingface_hub, reads over plain HTTP with httpx) and `LocalHub` |
@@ -77,6 +78,7 @@ Without a real `pecunia-datasets` checkout the tests run against [tests/standin]
 | `tests/test_scoring_v2.py` | score-v2: straight-through core and full, worst capture, the exam mean, slices |
 | `tests/test_weights_v2.py` | weights-v2: paired evidence, captures of one invoice as one piece of evidence, records, credits, staircases, copies, freshness, the payout, equal-skill variants |
 | `tests/test_penalties.py` | Strikes, the window, cooldowns, runaway answers |
+| `tests/test_duplicates.py` | The copy check: rescaled, re-factored, padded, re-saved, noised and merged copies, packages trained apart, the earlier commitment read later, a hotkey's own packages, ten hotkeys copying one package, sketches kept across restarts |
 | `tests/test_exam.py` | Building and loading exams, part weights, the qualifier, tampered and broken exams, manifests pointing outside the file list, malformed indexes, `scripts/make_exam.py` |
 | `tests/test_report.py` | Report bytes and hash, the commitment, unusable reports, reports republished under another hotkey, the stake-weighted median and the stake a score needs behind it, disputes, the report folder |
 | `tests/test_round_validator.py` | Full contract-v2 runs: ranking and copies, the deadline, repos published late or taken down after they were read, packages that could not be copied in time, proof over several rounds, strikes and cooldowns for broken, rejected and runaway packages, replayed commitments, reads and evaluations that fail for no fault of the miner, the median of two validators, disputes, late and copied reports, the report and settle times, rounds settled after downtime, missing, broken and changed exams, resuming a round, ghosts and re-committed records, a front that is not scored, who is left out when a round does not fit its time, reading during a late evaluation, kept package copies, record ages taken from other validators, a named reference adapter, the burn switch, audit mode, dry runs, state kept apart, the miner's `status` and `evaluate` |

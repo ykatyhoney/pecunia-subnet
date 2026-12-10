@@ -15,7 +15,8 @@ heartbeat. The body is sent as JSON with the signature added:
    "signature": "0x..."}
 
 Times are unix seconds, and a score is sent in millionths (0 to 1,000,000). `miner` is a hotkey, or null for
-the base model or the contract's reference.
+the base model or the contract's reference. A package refused before it was evaluated ends with "refused"
+added to last_result: "copy", with "copy_of", the hotkey whose earlier package it copies.
 """
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ FIELDS = {"v", "hotkey", "ts", "round", "state", "version", "job", "last_result"
 REQUIRED = {"v", "hotkey", "ts", "round", "state", "version"}
 JOB = {"kind", "miner", "documents_done", "documents_total", "started_at", "eta_at"}
 RESULT = {"round", "kind", "miner", "score_micro", "full", "ok", "finished_at"}
+REFUSED = ("copy",)   # why a package was not evaluated: last_result["refused"]
 _VERSION = re.compile(r"[0-9]{1,6}(\.[0-9]{1,6}){0,3}")
 _BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
@@ -99,10 +101,13 @@ def check(body) -> bool:
         return False
     last = body.get("last_result")
     if last is not None and not (
-            isinstance(last, dict) and set(last) == RESULT and _moment(last["round"]) and isinstance(last["kind"], str)
+            isinstance(last, dict) and RESULT <= set(last) <= RESULT | {"refused", "copy_of"} and _moment(last["round"])
+            and isinstance(last["kind"], str)
             and last["kind"] in KINDS and _miner(last["miner"])
             and (last["score_micro"] is None or _number(last["score_micro"], 1_000_000))
-            and type(last["full"]) is bool and type(last["ok"]) is bool and _moment(last["finished_at"])):
+            and type(last["full"]) is bool and type(last["ok"]) is bool and _moment(last["finished_at"])
+            and ("refused" not in last or (isinstance(last["refused"], str) and last["refused"] in REFUSED))
+            and ("copy_of" not in last or (last.get("refused") == "copy" and is_ss58(last["copy_of"])))):
         return False
     return True
 
@@ -175,6 +180,20 @@ class Status:
             self.last = {"round": self.round, "kind": job["kind"], "miner": job["miner"], "score_micro": micro,
                          "full": bool(full), "ok": bool(ok), "finished_at": now}
             self.job, self.state = None, "idle"
+            self.changed.set()
+
+    def refused(self, miner: str, reason: str, original: str | None = None) -> None:
+        """A package of `miner` is not evaluated, for `reason` (one of REFUSED); a copy names `original`, the hotkey
+        whose package it copies. An evaluation of `miner` under way ends."""
+        if reason not in REFUSED:
+            raise ValueError(f"unknown reason {reason!r}")
+        with self._lock:
+            self.last = {"round": self.round, "kind": "exam", "miner": miner, "score_micro": None, "full": False,
+                         "ok": False, "finished_at": int(self._clock()), "refused": reason}
+            if original is not None:
+                self.last["copy_of"] = original
+            if self.job is not None and self.job["miner"] == miner:
+                self.job, self.state = None, "idle"
             self.changed.set()
 
     def body(self, hotkey: str, version: str, ts: int) -> dict:

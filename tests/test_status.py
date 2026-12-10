@@ -93,6 +93,23 @@ def test_an_evaluation_ends_with_its_result_and_sets_the_pace_of_the_next():
     assert now.job["eta_at"] == clock.t + 90    # failures and instant ends leave the pace alone
 
 
+def test_a_package_refused_as_a_copy_ends_its_evaluation_and_names_the_original():
+    clock = Clock()
+    now = status.Status(clock)
+    now.set(round_index=3)
+    now.begin("exam", MINER, 20)
+    now.refused(MINER, "copy", ALICE)
+    assert now.job is None and now.state == "idle"
+    assert now.last == {"round": 3, "kind": "exam", "miner": MINER, "score_micro": None, "full": False,
+                        "ok": False, "finished_at": clock.t, "refused": "copy", "copy_of": ALICE}
+    assert status.check(now.body(VALIDATOR, "0.2.0", clock.t))
+    now.begin("exam", MINER, 20)
+    now.refused(ss58(3), "copy", ALICE)   # another miner's package: the evaluation under way goes on
+    assert now.job is not None and now.last["miner"] == ss58(3)
+    with pytest.raises(ValueError):
+        now.refused(MINER, "slow")
+
+
 def test_states_and_the_end_of_an_error():
     now = status.Status(Clock())
     assert now.set("setting_weights") == "idle"
@@ -134,6 +151,9 @@ def test_states_and_the_end_of_an_error():
     lambda b: b["last_result"].update(full=1),
     lambda b: b["last_result"].pop("ok"),
     lambda b: b.update(paid_today={MINER: 2}),               # nothing sends it yet
+    lambda b: b["last_result"].update(refused="slow"),       # a reason that is not one
+    lambda b: b["last_result"].update(copy_of=MINER),        # an original named for no copy
+    lambda b: b["last_result"].update(refused="copy", copy_of="alice/adapter"),
 ])
 def test_check_refuses_anything_else(change):
     body = good()

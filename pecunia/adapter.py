@@ -2,9 +2,9 @@
 
 A package is a folder with adapter_config.json and adapter_model.safetensors (PEFT's
 save_pretrained output), plus an optional metadata.json and README.md. The weights file is read
-from its safetensors header only, so the check needs neither torch nor a GPU, and nothing in the
-package is ever executed. Every value is type-checked before it is used, so a crafted package can
-only ever produce an AdapterError.
+from its safetensors header, and its values only to see that each is a finite number, so the check
+needs neither torch nor a GPU, and nothing in the package is ever executed. Every value is
+type-checked before it is used, so a crafted package can only ever produce an AdapterError.
 """
 from __future__ import annotations
 
@@ -21,6 +21,11 @@ from .contract import Contract
 REQUIRED = ("adapter_config.json", "adapter_model.safetensors")
 OPTIONAL = ("metadata.json", "README.md", ".gitattributes")
 DTYPE_BYTES = {"F16": 2, "BF16": 2, "F32": 4}
+# A value is infinite or NaN when all its exponent bits are set. For each dtype, the bytes of a little-endian value
+# that hold exponent bits: the byte's index, and a table that maps a byte to 1 when it has all of them set, else 0.
+EXPONENT_BYTES = {dtype: [(index, bytes(int((b & mask) == mask) for b in range(256))) for index, mask in masks]
+                  for dtype, masks in {"F16": [(1, 0x7C)], "BF16": [(1, 0x7F), (0, 0x80)],
+                                       "F32": [(3, 0x7F), (2, 0x80)]}.items()}
 MAX_HEADER_BYTES = 1 << 20   # a full-size LoRA header for this model is about 60 KB
 MAX_TENSORS = 4096
 MAX_CONFIG_BYTES = 64 << 10
@@ -157,6 +162,24 @@ def safetensors_header(path: Path) -> dict:
     return header
 
 
+def not_finite(path: Path, header: dict) -> list:
+    """The tensors of a weights file whose header was checked (safetensors_header) that hold an infinite or NaN
+    value. Read without numpy: each exponent byte of every value is mapped to 0 or 1, and a value is not finite when
+    all of its own map to 1."""
+    found = []
+    with Path(path).open("rb") as f:
+        base = 8 + struct.unpack("<Q", f.read(8))[0]
+        for name, info in header.items():
+            start, end = info["data_offsets"]
+            f.seek(base + start)
+            data, width, hits = f.read(end - start), DTYPE_BYTES[info["dtype"]], -1
+            for index, table in EXPONENT_BYTES[info["dtype"]]:
+                hits &= int.from_bytes(data[index::width].translate(table), "little")
+            if hits:
+                found.append(name)
+    return found
+
+
 def max_weights_bytes(contract) -> int:
     """The largest adapter_model.safetensors that can pass check(): every allowed module of every layer at the
     contract's highest rank in F32, plus the largest header. Validators refuse anything larger before downloading
@@ -263,6 +286,9 @@ def check(adapter_dir: Path, contract: Contract) -> dict:
                             f"[{rank}, {in_features}] and [{out_features}, {rank}]")
     if not parts:
         problems.append("adapter_model.safetensors holds no LoRA weights")
+    if not problems:  # a weight that is NaN or infinite spoils every output
+        problems += [f"tensor {short(name)} holds a value that is not a finite number"
+                     for name in not_finite(weights, header)]
     if problems:
         raise AdapterError("; ".join(problems[:20]) + (f" (and {len(problems) - 20} more)" if len(problems) > 20 else ""))
 

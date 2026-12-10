@@ -6,7 +6,7 @@ import pytest
 
 from pecunia.adapter import AdapterError, check, sha256_file
 from pecunia.commitment import MAX_BYTES, Submission
-from tests.helpers import CONTRACT, MODULES, make_adapter
+from tests.helpers import CONTRACT, MODULES, lora_package, make_adapter, random_lora
 
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 A = f"base_model.model.{MODULES[0]}.lora_A.weight"
@@ -203,3 +203,24 @@ def test_use_rslora_must_be_a_boolean(tmp_path):
     with pytest.raises(AdapterError, match="use_rslora must be true or false"):
         check(make_adapter(tmp_path / "a", use_rslora="false"), CONTRACT)
     assert check(make_adapter(tmp_path / "b", use_rslora=True), CONTRACT)["rank"] == 8
+
+
+@pytest.mark.parametrize("dtype", ["BF16", "F16", "F32"])
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_weights_that_are_not_finite_numbers_are_refused(tmp_path, dtype, value):
+    pytest.importorskip("numpy")
+    modules = random_lora(1)
+    module = sorted(modules)[-1]
+    modules[module][1][3, 5] = float(value)   # one value of its lora_A
+    with pytest.raises(AdapterError, match=f"tensor base_model.model.{module}.lora_A.weight holds a value that is "
+                                           "not a finite number"):
+        check(lora_package(tmp_path / "a", modules, dtype=dtype), CONTRACT)
+
+
+@pytest.mark.parametrize("dtype, largest", [("BF16", 3.3e38), ("F16", 65504.0), ("F32", 3.4028235e38)])
+def test_the_largest_and_the_smallest_values_are_finite_numbers(tmp_path, dtype, largest):
+    pytest.importorskip("numpy")
+    modules = random_lora(2)
+    b, a = modules[sorted(modules)[0]]
+    b[0, 0], a[0, 0], a[1, 1] = largest, -largest, 1e-40   # 1e-40: below the normal range of every dtype
+    assert check(lora_package(tmp_path / "a", modules, dtype=dtype), CONTRACT)["modules"] == len(modules)

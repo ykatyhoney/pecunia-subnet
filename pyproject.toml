@@ -19,10 +19,10 @@ dependencies = ["jsonschema>=4.18", "pillow>=10", "rapidfuzz>=3"]
 chain = ["bittensor==11.3.0"]
 hub = ["huggingface_hub>=1.31,<3"]          # uploads; validators read over plain HTTP with httpx
 miner = ["pecunia-subnet[chain,hub]"]
-validator = ["pecunia-subnet[chain]", "httpx>=0.27", "vllm==0.33.0"]
+validator = ["pecunia-subnet[chain]", "httpx>=0.27", "numpy>=1.26", "vllm==0.33.0"]
 train = ["torch>=2.14", "torchvision", "transformers>=5.18", "peft>=0.21", "trl[vlm]>=1.17", "accelerate>=1.11",
          "bitsandbytes>=0.50", "datasets>=5"]
-dev = ["pytest>=8", "httpx>=0.27", "huggingface_hub>=1.31,<3"]
+dev = ["pytest>=8", "httpx>=0.27", "huggingface_hub>=1.31,<3", "numpy>=1.26"]
 
 [tool.setuptools]
 packages = ["pecunia"]

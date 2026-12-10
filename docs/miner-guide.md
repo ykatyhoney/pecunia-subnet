@@ -111,11 +111,12 @@ Add `--qlora` to load the base model in 4-bit NF4. The vision tower and `lm_head
 | `--epochs` | 2 | Passes over the pool |
 | `--learning-rate` | `1e-4` | Peak learning rate |
 | `--accumulation` | 8 | Gradient accumulation steps. The batch size is 1 |
+| `--seed` | a new one each run | Seed of the adapter's first weights and of training, printed at the start |
 | `--contract` | `contract.json` | Round contract |
 
 Before training, the script checks the base-model revision, refuses missing page or OCR files, and counts modules that match the contract (7 projections times `num_layers`, 252 for this model). After training it writes the adapter, deletes any extra file PEFT left in `--out`, and runs the same package check as `miner.py check`. Resized pages are cached in `<out>-pages/` next to the adapter, and checkpoints in `<out>-checkpoints/`. Neither directory is part of the submission.
 
-Where you compete, once this contract is held fixed: which documents you train on, curriculum, augmentation, hard-example mining, rank, alpha, and the learning schedule. If you replace the reference script, keep `prompt.build`, `prompt.load_image`, `prompt.ground_truth_json`, and the contract's module pattern. Anything else changes the inputs the validator will show the adapter.
+Where you compete, once this contract is held fixed: which documents you train on, curriculum, augmentation, hard-example mining, rank, alpha, and the learning schedule. If you replace the reference script, keep `prompt.build`, `prompt.load_image`, `prompt.ground_truth_json`, and the contract's module pattern. Anything else changes the inputs the validator will show the adapter. Seed each run yourself, with a seed of your own: adapters trained from one seed start from the same weights, and validators compare weights to find copies (section 10).
 
 ## 7. Check and evaluate
 
@@ -124,7 +125,7 @@ source .venv-miner/bin/activate
 python neurons/miner.py check ./adapter
 ```
 
-`check` is what validators run after download. It prints rank, module count, size, and the sha256 of `adapter_model.safetensors`. It refuses extra files, a rank above the contract, tensors that are not language-model LoRA A/B weights, and shapes that do not fit `module_shapes`.
+`check` is what validators run after download. It prints rank, module count, size, and the sha256 of `adapter_model.safetensors`. It refuses extra files, a rank above the contract, tensors that are not language-model LoRA A/B weights, shapes that do not fit `module_shapes`, and weights that are NaN or infinite.
 
 `miner.py evaluate` runs the validator's engine and scorer, which need the private schema and `qc.py`, so it stops on a miner's machine with `pecunia-datasets not found`. Measure your adapter on invoices you held out of training, against [scoring-specification.md](scoring-specification.md). The score-v1 categories are line items (0.30), header (0.20), VAT (0.15), math (0.15), generalization (0.10), JSON validity (0.05), and speed (0.05). To be paid in a round you must beat the base model, and every earlier submission, by more than `first_mover_margin` (0.015), on the hidden benchmark.
 
@@ -157,7 +158,7 @@ If a step fails after the upload:
 | Upload, then the commit failed | `python neurons/miner.py commit ./adapter --repo you/pecunia-a1 --revision <revision> --netuid N --wallet.name miner --wallet.hotkey default` |
 | Commit, then making the repo public failed | `python neurons/miner.py publish --repo you/pecunia-a1 --netuid N --wallet.name miner --wallet.hotkey default` |
 
-Do this straight away. A private repo is tried again at the start of each validator pass, and the submission ranks from the block it is first read. The weights still count as yours from the commitment block, so an exact copy made meanwhile is neither paid nor ranked ahead of you; an altered copy committed before you are read is. Uploading the same folder again needs a new repo name.
+Do this straight away. A private repo is tried again at the start of each validator pass, and the submission ranks from the block it is first read. The weights still count as yours from the commitment block, so an exact copy made meanwhile is neither paid nor ranked ahead of you, and an altered one is refused once your package is downloaded. Uploading the same folder again needs a new repo name.
 
 ## 9. See your submission
 
@@ -177,7 +178,7 @@ This prints the commitment validators see for this hotkey, and how many blocks a
 - **Dropping a package forgets its block.** A package you replace (and that is not kept as a ghost) ranks at its new block if you commit it again later.
 - **Keep your repos public and intact,** including those of replaced submissions. Don't delete them or rewrite their history: validators fetch your revisions every round, and a ghost whose repo cannot be read scores nothing that round.
 - **Keep the repo id short.** The commitment must fit 128 bytes, which leaves about 54 characters for the repo id. Each half is a Hugging Face name: it starts and ends with a letter or digit, and it contains no `--`, `..`, or `.git` ending.
-- **To earn,** beat the base model and every earlier submission by more than the margin (0.015). You are paid in proportion to how much you raised the best score. A copy of someone else's weights is not paid, even if you re-save the file so the hash changes: you still have to beat the original by the margin.
+- **To earn,** beat the base model and every earlier submission by more than the margin (0.015). You are paid in proportion to how much you raised the best score. A copy of someone else's weights is not paid. An altered copy (re-saved, rescaled, with noise added, or mixed with other packages) is refused before it is evaluated and scores nothing; building on your own earlier packages is fine.
 - **Mind the time budgets.** A batch of documents may take 30 s (`max_seconds_per_document`) per document in it, and all of an adapter's documents 1,800 s (`max_seconds_per_evaluation`). An adapter that rambles uses up its batch's time, and documents still running or not yet started when a budget runs out score nothing.
 
 ## Troubleshooting

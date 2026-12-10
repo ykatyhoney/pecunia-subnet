@@ -1371,3 +1371,96 @@ def test_the_status_follows_the_round(world, monkeypatch):
                         "ok": True, "finished_at": now.last["finished_at"]}   # the report publishes the score
     assert run(w, 2500) == {1: 1.0}   # round 2 has no exam on this machine
     assert now.state == "waiting_for_exam"
+
+
+def test_a_copy_of_an_earlier_package_never_takes_part(world):
+    pytest.importorskip("numpy")
+    from pecunia import duplicates
+    from tests.helpers import lora_package, random_lora
+    w = world
+    original = random_lora(1)
+    submit(w, "alice", "alice/adapter", lora_package(w.tmp / "a", original, fill=1), 100)
+    stronger = {module: (b * 3, a) for module, (b, a) in original.items()}  # the same adapter, three times as strong
+    submit(w, "bob", "bob/copy", lora_package(w.tmp / "b", stronger, fill=2), 110)
+    exam_for(w, 1)
+    calls, gate = [], duplicates.Gate(w.tmp / "sketches", V2, w.state.secret)
+    assert run(w, 1500, engine(by_fill({1: 0, 2: 0}), calls), gate=gate) == {1: 1.0}
+    assert {fill for fill, _ in calls} == {None, 1}   # the copy never ran
+    key = next(k for k in w.state.resolved if k.startswith("bob|"))
+    assert w.state.failures[key] == "a copy of a package alice committed earlier"
+    assert {p.name for p in (w.tmp / "state" / "packages").iterdir()} == {package_of(w, "alice")}  # nor is it kept
+    exam_for(w, 2)
+    run(w, 2500, engine(by_fill({1: 0, 2: 0}), calls), gate=gate)
+    assert {fill for fill, _ in calls} == {None, 1}   # nor does it run in the next round
+
+
+def test_packages_read_before_the_copy_check_are_checked_from_the_kept_copies(world):
+    pytest.importorskip("numpy")
+    from pecunia import duplicates
+    from tests.helpers import lora_package, random_lora
+    w = world
+    original = random_lora(2)
+    submit(w, "alice", "alice/adapter", lora_package(w.tmp / "a", original, fill=1), 100)
+    stronger = {module: (b * 3, a) for module, (b, a) in original.items()}
+    submit(w, "bob", "bob/copy", lora_package(w.tmp / "b", stronger, fill=2), 110)
+    run(w, 900)                                       # read and kept without the check
+    assert w.state.prints == {} and len(w.state.read_at) == 2
+    exam_for(w, 1)
+    calls = []
+    gate = duplicates.Gate(w.tmp / "sketches", V2, w.state.secret)
+    assert run(w, 1500, engine(by_fill({1: 0, 2: 0}), calls), gate=gate) == {1: 1.0}
+    assert {fill for fill, _ in calls} == {None, 1}
+    assert package_of(w, "bob") in w.state.copies and package_of(w, "alice") in w.state.prints
+
+
+def failing_sketches(monkeypatch, duplicates, fill: int) -> list:
+    """Make the copy check fail for the package whose weights end in byte `fill`; returns the folders it failed on."""
+    sketch, failed = duplicates.fingerprint, []
+
+    def failing(folder, *args):
+        if fill_of(folder) == fill:
+            failed.append(folder)
+            raise OSError("a read error")
+        return sketch(folder, *args)
+    monkeypatch.setattr(duplicates, "fingerprint", failing)
+    return failed
+
+
+def test_a_copy_check_that_fails_is_tried_again_once_a_pass(world, monkeypatch):
+    pytest.importorskip("numpy")
+    from pecunia import duplicates
+    from tests.helpers import lora_package, random_lora
+    w = world
+    original = random_lora(3)
+    submit(w, "alice", "alice/adapter", lora_package(w.tmp / "a", original, fill=1), 100)
+    stronger = {module: (b * 3, a) for module, (b, a) in original.items()}
+    submit(w, "bob", "bob/copy", lora_package(w.tmp / "b", stronger, fill=2), 110)
+    gate = duplicates.Gate(w.tmp / "sketches", V2, w.state.secret)
+    failed = failing_sketches(monkeypatch, duplicates, 2)
+    run(w, 900, gate=gate)
+    assert len(failed) == 1 and len(w.state.read_at) == 2      # read unchecked, and not tried again in the same pass
+    run(w, 950, gate=gate)
+    assert len(failed) == 2 and package_of(w, "bob") not in w.state.prints
+    monkeypatch.undo()
+    exam_for(w, 1)
+    calls = []
+    assert run(w, 1500, engine(by_fill({1: 0, 2: 0}), calls), gate=gate) == {1: 1.0}
+    assert {fill for fill, _ in calls} == {None, 1}           # the third try finds the copy before it runs
+    assert package_of(w, "bob") in w.state.copies
+
+
+def test_a_package_whose_copy_check_keeps_failing_goes_on_unchecked(world, monkeypatch):
+    pytest.importorskip("numpy")
+    from pecunia import duplicates
+    from tests.helpers import lora_package, random_lora
+    w = world
+    original = random_lora(4)
+    submit(w, "alice", "alice/adapter", lora_package(w.tmp / "a", original, fill=1), 100)
+    stronger = {module: (b * 3, a) for module, (b, a) in original.items()}
+    submit(w, "bob", "bob/copy", lora_package(w.tmp / "b", stronger, fill=2), 110)
+    gate = duplicates.Gate(w.tmp / "sketches", V2, w.state.secret)
+    failed = failing_sketches(monkeypatch, duplicates, 2)
+    for block in (900, 950, 1000, 1050):
+        run(w, block, gate=gate)
+    assert len(failed) == validator.CHECK_ATTEMPTS == 3              # not tried after the third failure
+    assert package_of(w, "bob") in w.state.prints and w.state.copies == {}

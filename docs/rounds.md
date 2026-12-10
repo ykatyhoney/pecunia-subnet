@@ -120,6 +120,7 @@ Order, ownership of weights, copies and ghosts work as in [submission-contract.m
 | Document | Output that is not a JSON object; an answer cut off by the token or time limit; a value the document does not print; a missing or an extra line; a code fence around the answer | Points on that document. An invented value costs as much as a missing one, and ends straight-through |
 | Round | A package that breaks the contract; files that do not match the commitment; a package no validator could copy before the exam opened | No score in that round. A package that was merely not there in time takes part in the next round |
 | Hotkey | Strikes (below) | `strikes_for_cooldown` (2) strikes within `strike_rounds` (7) rounds start a cooldown: for `cooldown_rounds` (3) rounds the hotkey's new packages are not evaluated |
+| Copy | A package that copies one another hotkey committed earlier: rescaled, re-factored, padded, with noise added or mixed from several | Never evaluated, in any round; scores nothing |
 | Pay | A copy of another hotkey's weights; a package not proven better than the front | Never paid; paid nothing |
 
 Strikes:

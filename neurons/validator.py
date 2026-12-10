@@ -33,6 +33,12 @@ committed again ranks at its new block; a commitment whose repo was not readable
 set of weights always counts from the on-chain commitment. Commitments are read at the start of every
 pass and again after every evaluation.
 
+A downloaded package that copies one another hotkey committed earlier is not evaluated and scores nothing
+(pecunia/duplicates.py, which needs numpy). It is judged from its weights, so a copy that was rescaled,
+re-factored, padded, given added noise or mixed from several packages is found as well. Of two commitments
+the earlier on chain keeps its package, also when it is read later. The sketches the check compares are kept
+in --state-dir/sketches.
+
 Weights are recomputed after every evaluation and set whenever the chain's rate limit allows. While
 any submission is still waiting to be read or scored, the weights of the last complete ranking stay.
 Failures that may pass are retried; one scores nothing for the round once it has lasted
@@ -80,6 +86,7 @@ log = logging.getLogger("pecunia.validator")
 BASE = "base-model"
 BASELINE = "baseline"  # contract-v2: the season's reference (an adapter the contract names, or the base model)
 EVALUATION_ATTEMPTS = 3  # tries, within a round, at an evaluation that fails for no reason the adapter can be blamed for
+CHECK_ATTEMPTS = 3  # tries, a pass apart, at a copy check that fails, before the package goes on unchecked
 MIN_FREE_BYTES = 2 << 30  # a package is not downloaded if that would leave less free space on its disk
 NOW = statuses.Status()  # what this validator is doing, for the status heartbeat (--status-url)
 
@@ -93,13 +100,19 @@ class EvaluationFailed(Exception):
     tried again."""
 
 
+class CheckFailed(Exception):
+    """The copy check of a package failed, for a reason that does not prove the package at fault: it is tried
+    again."""
+
+
 class State:
     """What this validator knows, in a JSON file.
 
     For the round: results by package (and the base model), commitments that score nothing and
     why, failures being retried, and evaluations run per hotkey. Across rounds: each commitment's
     package, the package each hotkey holds, first blocks, the first hotkey to commit each set of
-    weights, the ghosts, and the records and weights of the last complete ranking.
+    weights, the ghosts, the records and weights of the last complete ranking, and the packages checked for
+    copies with the copies found.
     """
 
     def __init__(self, path: Path, chain: str = ""):
@@ -136,6 +149,8 @@ class State:
         self.struck = data.get("struck", {})          # commitment key -> the faults it is out for until replaced
         self.runs = data.get("runs", {})              # package -> rounds this validator evaluated it in, while kept
         self.settled_round = data.get("settled_round")  # last round whose weights were worked out
+        self.prints = data.get("prints", {})          # package -> [commitment block, hotkey], once checked for copies
+        self.copies = data.get("copies", {})          # package -> the earlier package it copies, and how much of it
         self.secret = data.get("secret") or secrets.token_hex(16)  # seeds what only this validator may predict
 
     def save(self) -> None:
@@ -146,7 +161,7 @@ class State:
         fields = ("chain", "round", "fingerprint", "results", "failures", "retries", "evaluated", "attempts", "reads_ok",
                   "downloads_ok", "late", "resolved", "held", "first_seen", "origin", "ghosts", "records", "recent",
                   "settled", "weights", "exam", "read_at", "ledger", "strikes", "cooldowns", "struck", "runs",
-                  "settled_round", "secret")
+                  "settled_round", "prints", "copies", "secret")
         descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.chmod(tmp, 0o600)  # also when an older release left the file readable
         with os.fdopen(descriptor, "w", encoding="utf-8") as f:
@@ -181,7 +196,8 @@ class State:
     def note(self, key: str, hotkey: str, committed: int, commitment: str, found: Resolved, on_chain: int) -> None:
         """Remember a resolved commitment, its package's first block for this hotkey (`committed`), and the weights'
         first owner, by the commitment's block on chain: nobody can commit weights before they are public."""
-        self.resolved[key] = {"hotkey": hotkey, "commitment": commitment, **dataclasses.asdict(found)}
+        self.resolved[key] = {"hotkey": hotkey, "commitment": commitment, "block": on_chain,
+                              **dataclasses.asdict(found)}
         seen = f"{hotkey}|{found.package}"
         self.first_seen[seen] = min(self.first_seen.get(seen, committed), committed)
         owner = self.origin.get(found.sha256)
@@ -439,8 +455,69 @@ def require_room(folder: Path, package: Resolved) -> None:
         raise FetchError(f"local error: only {free >> 20} MB free on the disk", local=True)
 
 
-def score_package(submission: Submission, package: Resolved, hub, engine, contract, documents, work_dir: Path) -> dict:
-    """Download, check and evaluate one package in a scratch folder that is deleted afterwards.
+def committed_at(state: State, key: str, block: int) -> int:
+    """The block of commitment `key` on chain. For one read by a release that did not keep it: the first block of
+    its weights if this hotkey committed them first, else the first block it ranks by, else `block`."""
+    info = state.resolved[key]
+    if "block" in info:
+        return info["block"]
+    owner = state.origin.get(info["sha256"])
+    if owner is not None and owner[1] == info["hotkey"]:
+        return owner[0]
+    return state.first_seen.get(f"{info['hotkey']}|{info['package']}", block)
+
+
+def copied_from(state: State, package: str) -> str | None:
+    """The hotkey whose earlier package `package` copies, following a copy of a copy back to the first; None if
+    it is no copy."""
+    copy, seen = state.copies.get(package), {package}
+    while copy is not None and copy["of"] in state.copies and copy["of"] not in seen:
+        seen.add(copy["of"])
+        copy = state.copies[copy["of"]]
+    return None if copy is None else copy["hotkey"]
+
+
+def refusal(state: State, package: str) -> str | None:
+    """Why a package scores nothing without being evaluated, or None: it copies a package another hotkey
+    committed earlier."""
+    hotkey = copied_from(state, package)
+    return None if hotkey is None else f"a copy of a package {hotkey} committed earlier"
+
+
+def check_copies(gate, state: State, key: str, folder: Path, block: int) -> list | None:
+    """Check the package of commitment `key`, downloaded and checked in `folder`, for copies (duplicates.Gate).
+    Returns the packages found to be copies, this one included if it is one. When the check itself fails, nothing
+    is decided and it returns None: the package is to be checked again in a later pass. After CHECK_ATTEMPTS
+    failures it goes on unchecked for good, and the result is []."""
+    info = state.resolved[key]
+    hotkey, package, first = info["hotkey"], info["package"], committed_at(state, key, block)
+    try:
+        found = gate.check(state.prints, state.copies, package, folder, hotkey, first)
+    except Exception:
+        tries = gate.failures[package] = gate.failures.get(package, 0) + 1
+        if tries < CHECK_ATTEMPTS:
+            log.exception("the copy check of package %s failed (try %d of %d); it is tried again next pass",
+                          package[:12], tries, CHECK_ATTEMPTS)
+            return None
+        log.exception("the copy check of package %s failed %d times; it goes on unchecked", package[:12], tries)
+        state.prints.setdefault(package, [first, hotkey])
+        return []
+    gate.failures.pop(package, None)
+    for name in sorted(found, key=lambda name: name == package):  # this package's own refusal is shown last
+        copy = state.copies[name]
+        log.warning("package %s copies package %s of %s (explained %.2f, containment %.2f, similarity %.2f): it "
+                    "scores nothing", name[:12], copy["of"][:12], copy["hotkey"], copy["explained"],
+                    copy["containment"], copy["similarity"])
+        holders = {i["hotkey"] for i in state.resolved.values() if i["package"] == name}
+        for holder in sorted(holders, key=lambda h: h == hotkey):
+            NOW.refused(holder, "copy", copied_from(state, name))
+    return found
+
+
+def score_package(submission: Submission, package: Resolved, hub, engine, contract, documents, work_dir: Path,
+                  copied=None) -> dict:
+    """Download, check and evaluate one package in a scratch folder that is deleted afterwards. `copied`, given the
+    checked package's folder, says why it is not to be evaluated (a copy of an earlier package), or None.
 
     Raises FetchError when it cannot be downloaded, EngineFailure when the engine itself broke, and
     EvaluationFailed when the evaluation failed without the adapter being shown at fault.
@@ -464,6 +541,9 @@ def score_package(submission: Submission, package: Resolved, hub, engine, contra
             return {"score": None, "categories": None, "error": f"package: {str(exc)[:300]}"}
         except OSError as exc:
             raise FetchError(f"local error: {str(exc)[:200]}", local=True) from None
+        refused = None if copied is None else copied(folder)
+        if refused is not None:
+            return {"score": None, "categories": None, "error": refused}
         try:
             report = evaluate(engine, folder, documents, contract)
         except EngineFailure:
@@ -593,8 +673,9 @@ def weigh(chain, contract, state: State, current: dict, block: int, dry_run: boo
 
 
 def step(chain, hub, engine, contract, netuid: int, pool: list, state: State, work_dir: Path,
-         dry_run: bool = False) -> dict[int, float]:
-    """One pass: read new commitments, evaluate what is new in this round, updating weights after each evaluation."""
+         dry_run: bool = False, gate=None) -> dict[int, float]:
+    """One pass: read new commitments, evaluate what is new in this round, updating weights after each evaluation.
+    With `gate` (duplicates.Gate) every package is checked for copies once it is downloaded."""
     block = chain.block()
     index = block // contract.round_blocks
     NOW.resume(index)
@@ -632,14 +713,33 @@ def step(chain, hub, engine, contract, netuid: int, pool: list, state: State, wo
         package = state.package(key)
         if package.package in state.results or key in state.failures:
             continue  # scored already, perhaps for another hotkey's copy
+        if refusal(state, package.package) is not None:  # found to be a copy before: not downloaded again
+            state.results[package.package] = {"score": None, "categories": None,
+                                              "error": refusal(state, package.package)}
+            state.save()
+            continue
         if not ghost and state.evaluations(hotkey) >= contract.max_evaluations_per_hotkey:
             continue
         submission = Submission.parse(state.resolved[key]["commitment"])
         what = f"{'a ghost of ' if ghost else ''}{submission.repo}@{submission.revision[:12]}"
         log.info("evaluating %s", what)
         NOW.begin("exam", hotkey, len(documents))
+
+        def copied(folder: Path, key: str = key, name: str = package.package) -> str | None:
+            """The copy check, once the package is downloaded and checked. A package ranked after this one that
+            copies it, and was scored before this one could be downloaded, scores nothing from now on. If the
+            check itself fails, the package is downloaded and checked again in the next pass (CheckFailed)."""
+            found = check_copies(gate, state, key, folder, block)
+            if found is None:
+                raise CheckFailed(f"the copy check of package {name[:12]} failed")
+            for other in found:
+                if other != name and other in state.results:
+                    state.results[other] = {"score": None, "categories": None, "error": refusal(state, other)}
+            return refusal(state, name)
+
         try:
-            result = score_package(submission, package, hub, engine, contract, documents, work_dir)
+            result = score_package(submission, package, hub, engine, contract, documents, work_dir,
+                                   None if gate is None else copied)
         except FetchError as exc:
             NOW.end(None, False, False, 0)
             failed(state, key, what, exc, block, contract, "download")
@@ -649,6 +749,13 @@ def step(chain, hub, engine, contract, netuid: int, pool: list, state: State, wo
             continue
         except EngineFailure:
             raise
+        except CheckFailed:  # fetching it worked; the check is tried again next pass, and counted by check_copies
+            NOW.end(None, False, False)
+            state.downloads_ok = block
+            downloads.append(True)
+            state.retries.pop(key, None)
+            state.save()
+            continue
         except Exception as exc:  # whatever went wrong, one submission must not stop the pass
             # One hiccup on this machine must not be a package's result for the whole round: it waits, holding
             # back what ranks after it as any unscored submission does, and is tried again in the next passes.
@@ -895,13 +1002,33 @@ def copy_package(hub, submission: Submission, package: Resolved, cache: Path, co
     return kept
 
 
-def secure(hub, state: State, contract, key: str, cache: Path) -> str | None:
+def copy_found(gate, state: State, key: str, folder: Path, block: int, cache: Path) -> bool:
+    """Check the package of a read commitment, copied to `folder`, for copies. A package found to be a copy takes
+    part in no round from now on, and its files are not kept: this one, or one ranked after it that copies it and
+    was read first. Returns whether this one is a copy. If the check itself fails, the package counts as read
+    unchecked, and is checked from `folder` again in the next pass (round_step's read)."""
+    for name in check_copies(gate, state, key, folder, block) or []:
+        shutil.rmtree(cache / name, ignore_errors=True)
+        for other, info in state.resolved.items():
+            if info["package"] == name:
+                state.read_at.pop(other, None)
+                state.fail(other, refusal(state, name))
+    return refusal(state, state.resolved[key]["package"]) is not None
+
+
+def secure(hub, state: State, contract, key: str, cache: Path, gate=None, block: int = 0) -> str | None:
     """Make this validator's copy of a read commitment's package. Returns None when the copy is there, "fault" when
-    the package breaks the contract, and "later" when it could not be fetched this time."""
+    the package breaks the contract, "copy" when it copies a package another hotkey committed earlier (with
+    `gate`, checked once the copy is there; `block` is the chain's), and "later" when it could not be fetched
+    this time."""
+    package = state.resolved[key]["package"]
     submission = Submission.parse(state.resolved[key]["commitment"])
     what = f"{submission.repo}@{submission.revision[:12]}"
+    if refusal(state, package) is not None:  # found before: not fetched again
+        state.fail(key, refusal(state, package))
+        return "copy"
     try:
-        copy_package(hub, submission, state.package(key), cache, contract)
+        kept = copy_package(hub, submission, state.package(key), cache, contract)
     except AdapterError as exc:
         state.fail(key, f"package: {str(exc)[:300]}")
         log.warning("%s: scores nothing: %s", what, state.failures[key])
@@ -909,6 +1036,9 @@ def secure(hub, state: State, contract, key: str, cache: Path) -> str | None:
     except FetchError as exc:
         log.warning("%s: no copy of the package yet (%s); trying again next pass", what, exc)
         return "later"
+    if gate is not None and copy_found(gate, state, key, kept, block, cache):
+        log.warning("%s: scores nothing: %s", what, state.failures[key])
+        return "copy"
     return None
 
 
@@ -1322,16 +1452,18 @@ def send_weights(chain, state: State, dry_run: bool) -> dict[int, float]:
 
 
 def round_step(chain, hub, engine, contract, netuid: int, source, store, state: State, dry_run: bool = False,
-               audit: bool = False) -> dict[int, float]:
+               audit: bool = False, gate=None) -> dict[int, float]:
     """One pass under contract-v2. `source` gives the exam of a round (exams.LocalExams), `store` holds published
-    reports (reports.LocalReports). Every step picks up where the last pass left it, so the validator can be
-    stopped and started at any point of a round."""
+    reports (reports.LocalReports), `gate` (duplicates.Gate) checks each package for copies once it is copied.
+    Every step picks up where the last pass left it, so the validator can be stopped and started at any point of
+    a round."""
     now, block = chain.time(), chain.block()
     rnd = rounds.of(contract, now)
     NOW.resume(rnd.index)
     files, cache = RoundFiles(state.path.parent / "rounds"), state.path.parent / "packages"
     latest = current_submissions(chain, {n.hotkey: n for n in chain.neurons()})
     reads, tried, faults = [], set(), []
+    checked = set()  # commitments whose package the copy check saw in this pass: a failed check waits for the next
 
     def read() -> None:
         """Read new commitments, and keep a checked copy of each package: only then does a commitment count as read.
@@ -1340,7 +1472,8 @@ def round_step(chain, hub, engine, contract, netuid: int, source, store, state: 
         found, now = current_submissions(chain, {n.hotkey: n for n in chain.neurons()}), chain.block()
         read_new(hub, state, contract, now, found, reads, tried, faults)
         for key in [k for k in state.resolved if k not in state.read_at]:
-            kept = secure(hub, state, contract, key, cache)
+            kept = secure(hub, state, contract, key, cache, gate, now)
+            checked.add(key)
             if kept is None:
                 state.read_at[key] = chain.time()  # when the copy was there, not when this pass began
                 state.downloads_ok = max(state.downloads_ok, now)
@@ -1348,6 +1481,15 @@ def round_step(chain, hub, engine, contract, netuid: int, source, store, state: 
                 faults.append(key)
                 if key not in state.held.values() and key not in state.ghosts:
                     del state.resolved[key]
+        if gate is not None:  # read but not checked for copies (read before this validator checked packages, or
+            # when the check failed): checked from the kept copies, at most once a pass
+            unchecked = [k for k in state.read_at if k not in checked
+                         and k in state.resolved and state.resolved[k]["package"] not in state.prints]
+            for key in sorted(unchecked, key=lambda k: (committed_at(state, k, now), k)):
+                checked.add(key)
+                kept = cache / state.resolved[key]["package"]
+                if key in state.read_at and (kept / "adapter_model.safetensors").is_file():
+                    copy_found(gate, state, key, kept, now, cache)
         for key in faults:
             punish(state, key.partition("|")[0], key, rnd.index, penalties.PACKAGE, contract)
         faults.clear()
@@ -1554,6 +1696,12 @@ def main(argv=None) -> int:
         log.info("benchmark: %d documents; contract %s; scorer files %s", len(pool), contract.version,
                  scoring.contract_hashes())
 
+    try:  # the copy check needs numpy, which the validator's dependencies include
+        from pecunia import duplicates
+    except ImportError as exc:
+        parser.error(f"the copy check cannot run ({exc}): install the validator's dependencies")
+    gate = duplicates.Gate(state_dir / "sketches", contract, state.secret)
+
     client = signers.Client(Path(args.signer)) if args.signer else None
     try:
         address = client.call("hotkey") if client else None
@@ -1599,9 +1747,10 @@ def main(argv=None) -> int:
     while True:
         try:
             if by_rounds:
-                round_step(chain, hub, engine, contract, netuid, source, store, state, args.dry_run, args.audit)
+                round_step(chain, hub, engine, contract, netuid, source, store, state, args.dry_run, args.audit,
+                           gate)
             else:
-                step(chain, hub, engine, contract, netuid, pool, state, state_dir / "tmp", args.dry_run)
+                step(chain, hub, engine, contract, netuid, pool, state, state_dir / "tmp", args.dry_run, gate)
         except EngineFailure:
             log.exception("the inference engine failed; exiting so the process manager restarts the validator")
             return 1

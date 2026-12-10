@@ -1103,3 +1103,106 @@ def test_the_status_follows_the_pass(world, monkeypatch):
     assert now.state == "idle" and now.job is None and now.round == 1
     assert now.last["kind"] == "exam" and now.last["miner"] == "alice" and now.last["ok"] and now.last["full"]
     assert now.last["score_micro"] > 0
+
+
+def test_a_copy_of_an_earlier_package_is_not_evaluated(world, monkeypatch):
+    pytest.importorskip("numpy")
+    from pecunia import duplicates
+    from tests.helpers import lora_package, random_lora
+    tmp_path, chain_path, hub, pool = world
+    original = random_lora(1)
+    submit(chain_path, hub, "alice", "alice/adapter", lora_package(tmp_path / "a", original, fill=1), 100)
+    stronger = {module: (b * 3, a) for module, (b, a) in original.items()}  # the same adapter, three times as strong
+    submit(chain_path, hub, "bob", "bob/adapter", lora_package(tmp_path / "b", stronger, fill=2), 110)
+    now, ran = Watched(), []
+    monkeypatch.setattr(validator, "NOW", now)
+    state = validator.State(tmp_path / "state.json")
+    gate = duplicates.Gate(tmp_path / "sketches", SMALL, state.secret)
+    eng = engine(pool, lambda folder: ran.append(fill_of(folder)) or {1: 1, 2: 0}[fill_of(folder)])
+    assert validator.step(at(chain_path, 200), hub, eng, SMALL, 1, pool, state, tmp_path / "work",
+                          gate=gate) == {1: 1.0}
+    assert set(ran) == {1}   # the copy would have scored better: it never ran
+    assert outcome(state, chain_path, "bob")["error"] == "a copy of a package alice committed earlier"
+    assert now.last["miner"] == "bob" and now.last["refused"] == "copy" and now.last["copy_of"] == "alice"
+    ran.clear()              # the next round knows it already: it is not even downloaded
+    assert validator.step(at(chain_path, 1200), hub, eng, SMALL, 1, pool, state, tmp_path / "work",
+                          gate=gate) == {1: 1.0}
+    assert set(ran) == {1} and outcome(state, chain_path, "bob")["score"] is None
+
+
+def test_the_earlier_commitment_keeps_its_package_when_it_is_downloaded_later(world, monkeypatch):
+    pytest.importorskip("numpy")
+    from pecunia import duplicates
+    from tests.helpers import lora_package, random_lora
+    tmp_path, chain_path, _, pool = world
+    hub = Flaky(tmp_path / "hub")
+    original = random_lora(2)
+    submit(chain_path, hub, "alice", "alice/adapter", lora_package(tmp_path / "a", original, fill=1), 100)
+    stronger = {module: (b * 3, a) for module, (b, a) in original.items()}
+    submit(chain_path, hub, "bob", "bob/adapter", lora_package(tmp_path / "b", stronger, fill=2), 110)
+    state = validator.State(tmp_path / "state.json")
+    gate = duplicates.Gate(tmp_path / "sketches", SMALL, state.secret)
+    eng = engine(pool, by_fill({1: 1, 2: 0}))
+    monkeypatch.setattr(Flaky, "slow", {"alice/adapter"})   # alice's download fails in this pass
+    validator.step(at(chain_path, 200), hub, eng, SMALL, 1, pool, state, tmp_path / "work", gate=gate)
+    assert outcome(state, chain_path, "bob")["error"] is None   # nothing earlier was known: bob's package ran
+    monkeypatch.setattr(Flaky, "slow", set())
+    assert validator.step(at(chain_path, 300), hub, eng, SMALL, 1, pool, state, tmp_path / "work",
+                          gate=gate) == {1: 1.0}
+    assert outcome(state, chain_path, "bob")["error"] == "a copy of a package alice committed earlier"
+
+
+def failing_sketches(monkeypatch, duplicates, fill: int) -> list:
+    """Make the copy check fail for the package whose weights end in byte `fill`; returns the folders it failed on."""
+    sketch, failed = duplicates.fingerprint, []
+
+    def failing(folder, *args):
+        if fill_of(folder) == fill:
+            failed.append(folder)
+            raise OSError("a read error")
+        return sketch(folder, *args)
+    monkeypatch.setattr(duplicates, "fingerprint", failing)
+    return failed
+
+
+def test_a_copy_check_that_fails_is_tried_again_in_the_next_pass(world, monkeypatch):
+    pytest.importorskip("numpy")
+    from pecunia import duplicates
+    from tests.helpers import lora_package, random_lora
+    tmp_path, chain_path, hub, pool = world
+    original = random_lora(3)
+    submit(chain_path, hub, "alice", "alice/adapter", lora_package(tmp_path / "a", original, fill=1), 100)
+    stronger = {module: (b * 3, a) for module, (b, a) in original.items()}
+    submit(chain_path, hub, "bob", "bob/adapter", lora_package(tmp_path / "b", stronger, fill=2), 110)
+    state, ran = validator.State(tmp_path / "state.json"), []
+    gate = duplicates.Gate(tmp_path / "sketches", SMALL, state.secret)
+    eng = engine(pool, lambda folder: ran.append(fill_of(folder)) or {1: 1, 2: 0}[fill_of(folder)])
+    failed = failing_sketches(monkeypatch, duplicates, 2)
+    validator.step(at(chain_path, 200), hub, eng, SMALL, 1, pool, state, tmp_path / "work", gate=gate)
+    key = key_of(chain_path, "bob")
+    assert len(failed) == 1 and set(ran) == {1}                # bob's package waits: not evaluated unchecked
+    assert key not in state.failures and state.resolved[key]["package"] not in state.results
+    monkeypatch.undo()
+    assert validator.step(at(chain_path, 300), hub, eng, SMALL, 1, pool, state, tmp_path / "work",
+                          gate=gate) == {1: 1.0}
+    assert set(ran) == {1}                                     # checked again: a copy, so it never ran
+    assert outcome(state, chain_path, "bob")["error"] == "a copy of a package alice committed earlier"
+
+
+def test_a_package_whose_copy_check_keeps_failing_is_evaluated_unchecked(world, monkeypatch):
+    pytest.importorskip("numpy")
+    from pecunia import duplicates
+    from tests.helpers import lora_package, random_lora
+    tmp_path, chain_path, hub, pool = world
+    original = random_lora(4)
+    submit(chain_path, hub, "alice", "alice/adapter", lora_package(tmp_path / "a", original, fill=1), 100)
+    stronger = {module: (b * 3, a) for module, (b, a) in original.items()}
+    submit(chain_path, hub, "bob", "bob/adapter", lora_package(tmp_path / "b", stronger, fill=2), 110)
+    state, ran = validator.State(tmp_path / "state.json"), []
+    gate = duplicates.Gate(tmp_path / "sketches", SMALL, state.secret)
+    eng = engine(pool, lambda folder: ran.append(fill_of(folder)) or {1: 1, 2: 0}[fill_of(folder)])
+    failed = failing_sketches(monkeypatch, duplicates, 2)
+    for block in (200, 300, 400):
+        validator.step(at(chain_path, block), hub, eng, SMALL, 1, pool, state, tmp_path / "work", gate=gate)
+    assert len(failed) == validator.CHECK_ATTEMPTS == 3 and 2 in ran   # the third failure: it runs unchecked
+    assert state.resolved[key_of(chain_path, "bob")]["package"] in state.prints and state.copies == {}

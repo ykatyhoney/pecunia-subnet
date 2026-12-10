@@ -111,3 +111,53 @@ def make_exam(exams_root: Path, round_index: int, contract=CONTRACT_V2, copies: 
     out = exams_root / str(round_index)
     exams.build(out, round_index, pools, contract.qualifier_documents)
     return out
+
+
+def encode(array, dtype: str) -> bytes:
+    """A numpy array as the bytes of a safetensors tensor of `dtype`; BF16 is rounded to the nearest."""
+    import numpy as np
+    values = np.ascontiguousarray(array, dtype=np.float32)
+    if dtype == "F32":
+        return values.astype("<f4").tobytes()
+    if dtype == "F16":
+        return values.astype("<f2").tobytes()
+    bits = values.view(np.uint32).astype(np.uint64)
+    return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).astype("<u2").tobytes()
+
+
+def lora_package(folder: Path, modules: dict, alpha: float = 16, dtype: str = "BF16", fill: int | None = None,
+                 **config) -> Path:
+    """A package from {module: (B, A)} numpy arrays. `fill`, if given, becomes the file's last byte (the top byte of
+    the last weight), which tells packages apart as make_adapter's fill does."""
+    folder.mkdir(parents=True, exist_ok=True)
+    header, data, offset = {}, [], 0
+    for module, (b, a) in modules.items():
+        for part, array in (("A", a), ("B", b)):
+            raw = encode(array, dtype)
+            header[f"base_model.model.{module}.lora_{part}.weight"] = {
+                "dtype": dtype, "shape": list(array.shape), "data_offsets": [offset, offset + len(raw)]}
+            data.append(raw)
+            offset += len(raw)
+    weights = bytearray(b"".join(data))
+    if fill is not None:
+        weights[-1] = fill
+    blob = json.dumps(header).encode()
+    (folder / "adapter_model.safetensors").write_bytes(struct.pack("<Q", len(blob)) + blob + bytes(weights))
+    settings = {"peft_type": "LORA", "r": next(iter(modules.values()))[1].shape[0], "lora_alpha": alpha,
+                "bias": "none", "target_modules": sorted({m.rsplit(".", 1)[-1] for m in modules}),
+                "task_type": "CAUSAL_LM", **config}
+    (folder / "adapter_config.json").write_text(json.dumps(settings), encoding="utf-8")
+    return folder
+
+
+def random_lora(seed: int, rank: int = 8, modules=MODULES) -> dict:
+    """{module: (B, A)}: a random update of each module, as numpy arrays, the way one training run might differ
+    from another."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    found = {}
+    for module in modules:
+        in_features, out_features = CONTRACT.module_shapes[".".join(module.split(".")[-2:])]
+        found[module] = (rng.standard_normal((out_features, rank)).astype(np.float32) * 0.01,
+                         rng.standard_normal((rank, in_features)).astype(np.float32) * 0.01)
+    return found
