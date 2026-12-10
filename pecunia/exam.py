@@ -235,7 +235,8 @@ def build(out: Path, round_index: int, parts: dict, qualifier_documents: int, se
                         listed[relative] = sha256_file(target)
                     elif sha256_file(root / relative) != listed[relative]:  # two pools use one path for two files
                         raise ExamError(f"{relative} is a different file in two of the pools")
-                entry = d.entry
+                # A pool's internal source record id stays in the pool: exams never carry it.
+                entry = {**d.entry, "source_record_id": None}
                 if d.root != d.id and entry["parent_document_id"] not in packed:
                     # Its parent is left out (it has no annotations), and the lineage would end there: name the
                     # original instead, so the captures of one invoice are still one lineage in the exam.

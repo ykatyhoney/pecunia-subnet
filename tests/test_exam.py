@@ -223,3 +223,18 @@ def test_a_broken_manifest_or_qualifier_is_an_exam_error(tmp_path):
     rewrite_manifest(folder, lambda entry: entry.update(document_id=["not", "text"]))
     with pytest.raises(exams.ExamError):
         exams.load(folder, 7, C)
+
+
+def test_an_exam_never_carries_a_source_record_id(tmp_path):
+    pools = make_exam_pools(tmp_path / "pools", sealed=1)
+    for manifests in pools.values():
+        for manifest in manifests:
+            lines = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+            for line in lines:
+                line["source_record_id"] = f"pool-record-{line['document_id']}"
+            manifest.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    exams.build(tmp_path / "7", 7, pools, 6)
+    text = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "7" / "manifests").glob("*.jsonl"))
+    assert "pool-record-" not in text
+    exam = exams.load(tmp_path / "7", 7, C)
+    assert exam.documents and all(d.entry["source_record_id"] is None for d in exam.documents)
