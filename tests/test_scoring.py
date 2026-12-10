@@ -3,6 +3,7 @@ import copy
 import itertools
 import json
 import random
+import re
 import time
 from decimal import Decimal
 
@@ -196,6 +197,24 @@ def test_only_plain_numbers_read_as_numbers():
                         ("1e3", "1000"), ("12E-1", "1.2")):
         assert score.to_decimal(text) == Decimal(value), text
     assert run(changed(grand_total="2_3_1.78"))["header"] < 1.0
+
+
+def test_long_strings_that_are_not_numbers_are_refused_quickly():
+    started = time.perf_counter()
+    for text in ("1" * 8000 + "x", "1" * 4000 + "e" + "1" * 4000 + "x", "-" + "9" * 8000 + ".x", "1" * 8000 + "e"):
+        assert score.to_decimal(text) is None
+    answer = json.dumps({"line_items": [{"quantity": "1" * 8000 + "x"} for _ in range(4)]})
+    assert run(answer)["line_items"] == 0.0 and score.score_document_v2(GT, answer)["line_items"] == 0.0
+    assert time.perf_counter() - started < 2.0
+
+
+def test_numeric_strings_still_mean_what_they_meant():
+    # The pattern accepts exactly the strings that the previous one accepted.
+    before = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+    for size in range(7):
+        for chars in itertools.product("1.eE+-x", repeat=size):
+            text = "".join(chars)
+            assert bool(score.NUMBER_TEXT.fullmatch(text)) == bool(before.fullmatch(text)), text
 
 
 def test_nan_and_infinity_are_not_json():

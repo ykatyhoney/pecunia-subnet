@@ -90,7 +90,8 @@ MIN_SLICE_DOCUMENTS = 10
 INVOICE_SCHEMA = qc.validator("invoice-v1.schema.json")
 SCHEMA_VERSION = INVOICE_SCHEMA.schema["properties"]["schema_version"]["const"]
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-NUMBER_TEXT = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")  # what a numeric string may look like
+# What a numeric string may look like, written so that each character can be matched only one way.
+NUMBER_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 TAX_ID_NOISE = re.compile(r"[\s.\-/]")
 
 
