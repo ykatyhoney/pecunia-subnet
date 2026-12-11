@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pecunia-subnet"
 version = "0.2.0"
-description = "Pecunia Bittensor subnet: miners train LoRA adapters that read invoices; validators score them and pay for proven progress."
+description = "Pecunia Bittensor subnet: miners train LoRA adapters that read invoices; validators score them and set weights."
 readme = "README.md"
 requires-python = ">=3.11"
 # Scoring (the validator, miner.py evaluate) also needs pecunia-datasets next to this repo, for the schema and qc.py
@@ -13,15 +13,12 @@ requires-python = ">=3.11"
 dependencies = ["jsonschema>=4.18", "pillow>=10", "rapidfuzz>=3"]
 
 # Versions checked against their source on 2026-11-02. The chain SDK has no Windows build, and vLLM
-# runs only on Linux with an NVIDIA GPU. Training pins newer torch/transformers than vLLM allows,
-# so install "train" in its own virtual environment.
+# runs only on Linux with an NVIDIA GPU.
 [project.optional-dependencies]
 chain = ["bittensor==11.3.0"]
 hub = ["huggingface_hub>=1.31,<3"]          # uploads; validators read over plain HTTP with httpx
 miner = ["pecunia-subnet[chain,hub]"]
 validator = ["pecunia-subnet[chain]", "httpx>=0.27", "numpy>=1.26", "vllm==0.33.0"]
-train = ["torch>=2.14", "torchvision", "transformers>=5.18", "peft>=0.21", "trl[vlm]>=1.17", "accelerate>=1.11",
-         "bitsandbytes>=0.50", "datasets>=5"]
 dev = ["pytest>=8", "httpx>=0.27", "huggingface_hub>=1.31,<3", "numpy>=1.26"]
 
 [tool.setuptools]

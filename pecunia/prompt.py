@@ -54,7 +54,7 @@ class Request:
 
 
 def page_text(path: Path) -> str:
-    """One page of normalised OCR output (scripts/preprocess_ocr.py) as text, blocks in reading order.
+    """One page of OCR output, a JSON file {"blocks": [{"text": ...}, ...]}, as text, blocks in reading order.
 
     A file that cannot be parsed raises OSError, the same as one that cannot be opened. Validators treat
     that as a problem with the local benchmark, not as a failure of the adapter being scored.
@@ -133,8 +133,8 @@ def build(document, max_pages: int) -> Request:
 
 
 def load_image(path: Path, max_pixels: int) -> Image.Image:
-    """A page as the model sees it: upright (EXIF orientation applied), transparency flattened onto white as
-    the OCR step does, RGB, scaled down (never up) to at most max_pixels with both sides multiples of 32."""
+    """A page as the model sees it: upright (EXIF orientation applied), transparency flattened onto white,
+    RGB, scaled down (never up) to at most max_pixels with both sides multiples of 32."""
     with Image.open(path) as source:
         image = ImageOps.exif_transpose(source)
         if image.mode in ("RGBA", "LA", "P", "PA"):

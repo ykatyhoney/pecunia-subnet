@@ -208,7 +208,7 @@ def test_scorer_hashes_are_of_the_files_as_loaded(monkeypatch):
 def test_a_number_too_large_to_handle_costs_points_not_a_crash(output):
     r = run(output)
     assert r["header"] < 0.2 and r["json"] in (0.0, 0.5)
-    assert score.score_document_v2(GT, output)["base"] < 0.2
+    assert score.document_score(r, None, 1) < 0.2   # score-v1.1, one document
 
 
 def test_only_plain_numbers_read_as_numbers():
@@ -225,7 +225,7 @@ def test_long_strings_that_are_not_numbers_are_refused_quickly():
     for text in ("1" * 8000 + "x", "1" * 4000 + "e" + "1" * 4000 + "x", "-" + "9" * 8000 + ".x", "1" * 8000 + "e"):
         assert score.to_decimal(text) is None
     answer = json.dumps({"line_items": [{"quantity": "1" * 8000 + "x"} for _ in range(4)]})
-    assert run(answer)["line_items"] == 0.0 and score.score_document_v2(GT, answer)["line_items"] == 0.0
+    assert run(answer)["line_items"] == 0.0
     assert time.perf_counter() - started < 2.0
 
 

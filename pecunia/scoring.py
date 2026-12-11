@@ -1,7 +1,6 @@
 """Score model outputs against invoice-v1 ground truth (score-v1).
 
-The rules are in docs/scoring-specification.md; this is the reference implementation that
-validators run and that miners can run on public dev data.
+This code defines the score validators give; docs/scoring-specification.md says what is scored.
 
   python -m pecunia.scoring --manifest <pool>/manifests/<name>.jsonl --predictions <dir>
                           [--latency latency.json] [--out report.json] [--per-document]
@@ -14,7 +13,7 @@ a JSON object mapping document_id to inference seconds; without it, speed is lef
 other weights are scaled up.
 
 Per-document results (--per-document) are for internal analysis only. Never publish them or
-anything else that reveals individual hidden documents (docs/scoring-specification.md §11).
+anything else that reveals individual hidden documents (docs/scoring-specification.md).
 """
 from __future__ import annotations
 
@@ -417,7 +416,7 @@ def contract_hashes() -> dict:
 
 
 def score_document_or_zero(gt: dict, output, known_exceptions=(), errors: list | None = None) -> dict:
-    """score_document, or zero in every category if scoring the answer raises, as in score-v2.
+    """score_document, or zero in every category if scoring the answer raises.
 
     The exception is appended to errors when a list is given.
     """
@@ -471,7 +470,7 @@ def score_benchmark(documents: list, latency: dict | None = None, min_slice: int
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# score-v1.1 (contract-v1.2). Every comparison of score-v1, and a pack's score is the plain mean of its documents'
+# score-v1.1 (the weekly contract). Every comparison of score-v1, and a pack's score is the plain mean of its documents'
 # scores. A document's score is the weighted mean of its score-v1 categories and its speed, which counts only as
 # far as the answer is right. Generalization, which compares slices of a large benchmark, is not counted.
 # ---------------------------------------------------------------------------------------------------------------
@@ -497,145 +496,6 @@ def answer_digest(output) -> str | None:
     else:
         return None
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# score-v2 (contract-v2, docs/rounds.md §4). It keeps every comparison rule of score-v1 and changes what is
-# counted: straight-through (the whole document right) and the worst capture of an invoice are added, and the
-# benchmark-level categories go. An exam's score is then a plain weighted mean of document scores, which the
-# paired comparisons of weights-v2 rely on.
-# ---------------------------------------------------------------------------------------------------------------
-
-SCORER_V2 = "score-v2"
-WEIGHTS_V2 = {"line_items": 0.25, "header": 0.15, "vat": 0.10, "straight_full": 0.20, "straight_core": 0.10,
-              "worst_capture": 0.10, "math": 0.05, "json": 0.05}
-BASE_CATEGORIES_V2 = ("line_items", "header", "vat", "math", "json", "straight_core", "straight_full")
-# Straight-through, core: these must be exactly right (by their score-v1 comparison) or null on both sides...
-CORE_EXACT = ("document_type", "invoice_number", "invoice_date", "due_date", "currency", "purchase_order_number",
-              "supplier.tax_id", "customer.tax_id", "prices_include_tax", "subtotal", "discount_total",
-              "shipping_and_fees", "tax_total", "grand_total", "amount_paid", "amount_due")
-CORE_NAMES = ("supplier.name", "customer.name")  # ...and these close enough to be the same party
-CORE_NAME_ANLS = 0.9
-# Straight-through, full: every line's numbers exact and its description recognisably the same.
-LINE_EXACT = ("quantity", "unit_price", "net_amount", "tax_rate", "tax_amount", "total")
-LINE_DESCRIPTION_ANLS = 0.8
-FIELD_KINDS = {path: kind for path, (kind, _) in {**HEADER_FIELDS, **VAT_FIELDS}.items()}
-
-
-def _holds(score: float | None, threshold: float = 1.0) -> bool:
-    """A field passes if it is null on both sides (not counted) or scores at least the threshold."""
-    return score is None or score >= threshold - 1e-12
-
-
-def straight_through(gt: dict, pred: dict, quantum: Decimal, tax_lines: float | None) -> tuple[float, float]:
-    """(core, full), each 1.0 or 0.0: whether the prediction could be posted without a person correcting it.
-
-    Core is the header: types, numbers, dates, tax ids and every amount exact, the party names at ANLS 0.9 or
-    more, the tax breakdown matched entry for entry, and nothing where the document prints nothing. Full is core
-    plus the line items: as many lines as the document has, each paired with one whose numbers are exact and
-    whose description scores ANLS 0.8 or more.
-    """
-    def field(path: str, kind: str | None = None) -> float | None:
-        return compare(kind or FIELD_KINDS[path], get_path(gt, path), get_path(pred, path), quantum)
-
-    core = (all(_holds(field(path)) for path in CORE_EXACT)
-            and all(_holds(field(path, "text"), CORE_NAME_ANLS) for path in CORE_NAMES)
-            and _holds(tax_lines))
-    if not core:
-        return 0.0, 0.0
-    expected, given = gt["line_items"], pred.get("line_items")
-    given = given if isinstance(given, list) else []
-    if len(given) != len(expected) or len(given) > MAX_LIST_ENTRIES:
-        return 1.0, 0.0
-    if not expected:
-        return 1.0, 1.0
-    lines = [p if isinstance(p, dict) else {} for p in given]
-
-    def same(g: dict, p: dict) -> float:
-        numbers = all(_holds(compare(LINE_FIELDS[f], g.get(f), p.get(f), quantum)) for f in LINE_EXACT)
-        text = _holds(compare("text", g.get("description"), p.get("description"), quantum), LINE_DESCRIPTION_ANLS)
-        return float(numbers and text)
-    matrix = [[same(g, p) for p in lines] for g in expected]
-    paired = sum(matrix[i][j] for i, j in best_assignment(matrix))
-    return 1.0, float(paired >= len(expected) - 1e-9)
-
-
-def score_document_v2(gt: dict, output, known_exceptions=()) -> dict:
-    """The score-v2 categories of one document, without the worst-capture category (score_documents_v2 adds it).
-
-    "base" is their weighted mean. An output that is not a JSON object is straight-through on nothing.
-    """
-    pred, validity = parse_output(output)
-    quantum = Decimal(1).scaleb(-qc.MINOR_UNIT_EXPONENT.get(gt["currency"] or "", 2))
-    line_items, _ = match_lists(gt["line_items"], pred.get("line_items"), LINE_FIELDS, quantum)
-    tax_lines, _ = match_lists(gt["tax_breakdown"], pred.get("tax_breakdown"), TAX_LINE_FIELDS, quantum)
-
-    def fields(spec):
-        return [(compare(kind, get_path(gt, path), get_path(pred, path), quantum), weight)
-                for path, (kind, weight) in spec.items()]
-
-    core, full = straight_through(gt, pred, quantum, tax_lines) if validity > 0 else (0.0, 0.0)
-    result = {
-        "line_items": line_items,
-        "header": weighted_mean(fields(HEADER_FIELDS)),
-        "vat": weighted_mean(fields(VAT_FIELDS) + [(tax_lines, TAX_BREAKDOWN_WEIGHT)]),
-        "math": math_score(gt, pred, known_exceptions),
-        "json": validity,
-        "straight_core": core,
-        "straight_full": full,
-    }
-    result["base"] = weighted_mean([(result[c], WEIGHTS_V2[c]) for c in BASE_CATEGORIES_V2])
-    return result
-
-
-def score_documents_v2(items) -> dict[str, dict]:
-    """document id -> its score-v2 categories and "score", for (document id, lineage root, ground truth, output,
-    known exceptions) items.
-
-    Captures of one invoice (the same lineage root: its PDF, a scan, a photo) also get the lowest base score among
-    them as the worst-capture category, so reading the PDF and failing the photo is not half right. A document
-    that is the only capture of its invoice among the items has no such category, and its other weights scale up.
-    """
-    results, groups = {}, defaultdict(list)
-    for document_id, root, gt, output, known_exceptions in items:
-        try:
-            results[document_id] = score_document_v2(gt, output, known_exceptions)
-        except Exception:  # whatever an answer does to the scorer costs that document, never the whole package
-            results[document_id] = dict.fromkeys((*BASE_CATEGORIES_V2, "base"), 0.0)
-        groups[root or document_id].append(document_id)
-    for members in groups.values():
-        worst = min(results[m]["base"] for m in members) if len(members) > 1 else None
-        for m in members:
-            results[m]["worst_capture"] = worst
-            results[m]["score"] = weighted_mean([(results[m][c], w) for c, w in WEIGHTS_V2.items()])
-    return results
-
-
-def exam_mean(scores: dict, weights: dict) -> float | None:
-    """The weighted mean of the document scores over the documents that have both a score and a weight."""
-    shared = [d for d in scores if d in weights]
-    total = sum(weights[d] for d in shared)
-    return sum(scores[d] * weights[d] for d in shared) / total if total > 0 else None
-
-
-def slices_v2(entries: dict, scores: dict, parts: dict | None = None) -> dict:
-    """Mean document score per slice: {dimension: {value: {"documents", "score"}}}, for a report. `entries` maps
-    document ids to manifest entries, `parts` to exam parts. Unlike score-v1, slices are only reported: the
-    exam's make-up, not a category, is what balances languages, captures and tiers."""
-    dimensions = dict(SLICES)
-    if parts:
-        dimensions["part"] = lambda e: parts.get(e["document_id"], "")
-    report = {}
-    for name, key in dimensions.items():
-        groups = defaultdict(list)
-        for document_id, entry in entries.items():
-            if document_id in scores:
-                try:
-                    groups[str(key(entry))].append(scores[document_id])
-                except KeyError:  # an entry without that field is in no slice of that dimension
-                    continue
-        report[name] = {value: {"documents": len(found), "score": fmean(found)} for value, found in sorted(groups.items())}
-    return report
 
 
 def load_documents(manifests, predictions: Path, root=None):

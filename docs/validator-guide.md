@@ -2,7 +2,7 @@
 
 How to set up and run a Pecunia validator. What it evaluates and how it pays is defined in [weekly.md](weekly.md), [submission-contract.md](submission-contract.md) and [scoring-specification.md](scoring-specification.md).
 
-This guide describes contract-v1.2 (`contract.json`), the weekly competition of [weekly.md](weekly.md), and the earlier contract-v1.1, which runs with `--contract contract-v1.1.json`. Requirements and installation are the same under contract-v2; running it, its state and what a pass does are in [rounds.md](rounds.md).
+This guide describes contract-v1.3 (`contract.json`), the weekly competition of [weekly.md](weekly.md), and the earlier contract-v1.1, which runs with `--contract contract-v1.1.json`.
 
 ## 1. Requirements
 
@@ -11,7 +11,7 @@ This guide describes contract-v1.2 (`contract.json`), the weekly competition of 
 | Machine | Linux with an NVIDIA GPU of compute capability 8.0 or newer (bf16). 40 GB or more is recommended; 24 GB is tight |
 | Python | 3.12 (the lock is resolved for it); 3.11 or newer without the lock |
 | Chain | A hotkey registered on the subnet with a validator permit. On mainnet the stake threshold applies (about 1,000 alpha-equivalent) |
-| Chain node | Your own subtensor node is recommended: public endpoints allow about one request per second per IP. Under contract-v1.2 it is required, and it must be an archive node, which keeps the state of past blocks: the validator reads the events of every block, from the start of the week on a first start (section 5), far more requests than a public endpoint allows |
+| Chain node | Your own subtensor node is recommended: public endpoints allow about one request per second per IP. Under contract-v1.3 it is required, and it must be an archive node, which keeps the state of past blocks: the validator reads the events of every block, from the start of the week on a first start (section 5), far more requests than a public endpoint allows |
 | Hugging Face | Nothing: adapters are public, and the validator reads them anonymously over plain HTTP, never sending a token found on the machine. It reads from `HF_ENDPOINT` if that is set, so leave it unset unless it points at a mirror you trust |
 | Hidden benchmark | Access to the hidden pool, from the subnet owner |
 | Schema | A checkout of pecunia-datasets next to this repo (or set `PECUNIA_DATASETS`) |
@@ -36,42 +36,44 @@ The revision is `base_revision` in `contract.json`. Download exactly that commit
 ## 3. The hidden benchmark
 
 - **Layout:** the pecunia-datasets layout: `manifests/*.jsonl` plus `raw/`, `pages/`, `ocr/` and `annotations/`.
-- **OCR must be included.** Every document needs `ocr_paths`. The pool owner runs [scripts/preprocess_ocr.py](../scripts/preprocess_ocr.py) once, on one reference setup, because PaddleOCR-VL output differs slightly across hardware. Validators only read the stored OCR. At start-up the validator stops if any page or OCR file is missing, and warns about documents without OCR.
-- **What contract-v1.2 draws from.** Each week's documents, 20 for the exam and 20 to confirm the best submissions, are original documents (no `parent_document_id`, no `augmentation`) whose `country` is the contract's `exam_country` and whose `difficulty` is one of `exam_tiers` (`tier01` to `tier10`). Each tier needs at least twice `documents_per_tier` (4) of them, with page images and OCR; the validator checks this at start-up.
-- **Don't edit a pool in use.** Page images and OCR files are read again at every evaluation, and a change to them starts the round over at the next pass. Manifests and annotations are read at start-up, so changes to them take effect, and start the round over, when the validator restarts; so do changes to the contract, the netuid and pecunia-datasets' schema and `qc.py`. Under contract-v1.2 a week keeps its documents by id: while one of them is missing from the pool that week cannot be scored, and a change to their files or to the contract scores the week again from its first pack.
-- **Keep it private.** Use access-controlled storage. Never publish its documents, answers, per-document scores or composition. The one exception is meant for miners: under contract-v1.2 the status heartbeat (section 7) sends a pack's score on each document of the week's exam, by tier, without the documents.
+- **OCR must be included.** Every document needs `ocr_paths`. The pool owner makes the OCR once and ships it with the pool. Validators only read the stored OCR. At start-up the validator stops if any page or OCR file is missing, and warns about documents without OCR.
+- **The exam file.** The subnet owner gives each validator, with the pool, the exam file that says what a week's exam is made of. Pass it with `--exam-file`. Under contract-v1.3 the validator does not start without it, or with one that is not of the contract or whose exam is not `exam_documents` long. Keep it as private as the pool: a change to it scores the week again, as a change to the contract does.
+- **Enough documents.** Each week's exam and confirmation documents are drawn from the pool as the exam file says ([weekly.md](weekly.md) §3). At start-up the validator checks that the pool can fill them, with page images and OCR, and names what it is short of.
+- **Don't edit a pool in use.** Page images and OCR files are read again at every evaluation, and a change to them starts the round over at the next pass. Manifests and annotations are read at start-up, so changes to them take effect, and start the round over, when the validator restarts; so do changes to the contract, the netuid and the files of pecunia-datasets. Under contract-v1.3 a week keeps its documents by id: while one of them is missing from the pool that week cannot be scored, and a change to their files or to the contract scores the week again from its first pack. A change to the contract that the week's documents no longer fit draws the week again first.
+- **Keep it private.** Use access-controlled storage. Never publish its documents, answers, per-document scores or composition. The status heartbeat (section 7) sends a pack's final score only.
 
 ## 4. Run
 
 ```bash
-python neurons/validator.py --netuid N --wallet.name validator --wallet.hotkey default \
-    --benchmark /data/hidden/manifests/*.jsonl --model-dir /models/Qwen3-VL-8B-Instruct
+python neurons/validator.py --wallet.name validator --wallet.hotkey default \
+    --benchmark /data/hidden/manifests/*.jsonl --exam-file <exam file> --model-dir /models/Qwen3-VL-8B-Instruct
 ```
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--netuid` | the contract's | Subnet id |
-| `--network` | the contract's (`finney`) | `finney`, `test` or `local` |
-| `--chain-endpoint` | the network's | `ws://` or `wss://` address of your own node of that network; under contract-v1.2 required, and an archive node |
+| `--netuid` | the contract's (661) | Subnet id. Alone, it must repeat the contract's: another subnet needs `--network` too |
+| `--network` | the contract's (`test`) | `finney`, `test` or `local`. Alone, it must repeat the contract's: another network needs `--netuid` too |
+| `--chain-endpoint` | the network's | `ws://` or `wss://` address of your own node of that network; under contract-v1.3 required, and an archive node |
 | `--wallet.name`, `--wallet.hotkey`, `--wallet.path` | `default`, `default`, `~/.bittensor/wallets` | The validator's wallet |
 | `--benchmark` | required | Manifest files of the hidden pool |
+| `--exam-file` | required under contract-v1.3 | The subnet owner's exam file (section 3) |
 | `--model-dir` | required | Local copy of the base model at the pinned revision |
-| `--state-dir` | `~/.pecunia/validator/<network>-<netuid>-weeks` (contract-v1.2), `<network>-<netuid>` (contract-v1.1), `<network>-<netuid>-rounds` (contract-v2) | State file, and scratch space for downloads |
+| `--state-dir` | `~/.pecunia/validator/<network>-<netuid>-weeks` (contract-v1.3), `<network>-<netuid>` (contract-v1.1) | State file, and scratch space for downloads |
 | `--interval` | 300 | Seconds between passes |
 | `--once` | off | Run one pass and exit |
 | `--dry-run` | off | Evaluate, but don't set weights |
 | `--signer` | none | Unix socket of a signer process (`neurons/signer.py`) that holds the hotkey; the validator then opens no wallet file (section 9) |
-| `--check-endpoint` | none | A second node: contract-v1.2 uses the chain's past (paid submissions, the block hash that seeds a week's draw), and contract-v2 rounds use it (the deadline snapshot, report hashes), only where both nodes agree |
+| `--check-endpoint` | none | A second node: contract-v1.3 uses the chain's past (paid submissions, the block hash that seeds a week's draw) only where both nodes agree |
 | `--status-url` | `$PECUNIA_STATUS_URL`, else none | Address of a status service that gets a heartbeat signed by the hotkey every 30 seconds (section 7); use https, since a heartbeat is signed but not encrypted |
-| `--contract` | `contract.json` (contract-v1.2) | The contract: `contract-v1.1.json` for the earlier one, `contract-v2.json` for rounds |
+| `--contract` | `contract.json` (contract-v1.3) | The contract: `contract-v1.1.json` for the earlier one |
 
 ## 5. What a pass does
 
-### Under contract-v1.2
+### Under contract-v1.3
 
-The rules are those of [weekly.md](weekly.md). At start-up the validator checks that its node still serves the events of a block a week old, and stops if it does not (`… the chain node cannot serve block …`); and that the pool holds enough documents for a week. Then each pass:
+The rules are those of [weekly.md](weekly.md). At start-up the validator checks that its node still serves the events of a block a week old, and stops if it does not (`… the chain node cannot serve block …`); that the pool holds enough documents for a week; and that its state holds no week before the contract's first. While the contract sets no first week, the competition is closed: a pass reads no receipt and settles nothing, and the log says so at start-up. Before the first week starts a pass reads nothing either. Then each pass:
 
-1. **Receipts:** reads the receipts of paid commitments on the contract's channel in every block not read yet, up to the newest finalized block. A first start reads from the start of the week under way, which takes minutes and logs its progress; after a stop it reads on from where it stopped. Each receipt for at least the fee is a pack in the week of its block, and a hotkey's packs past `submissions_per_day` in a UTC day are refused.
+1. **Receipts:** reads the receipts of paid commitments on the contract's channel in every block not read yet, up to the newest finalized block. A first start reads from the start of the week under way (in the first week, from its start), which takes minutes and logs its progress; after a stop it reads on from where it stopped. Each receipt for at least the fee is a pack in the week of its block, and a hotkey's packs past `submissions_per_day` in a UTC day are refused.
 2. **The week's documents:** when a week is first needed, it draws the week's exam and confirmation documents from the pool and keeps them by id.
 3. **Settle:** settles each week that has closed once every pack it queued is scored, or at the latest 12 hours after its settle time, when packs not run by then score nothing.
 4. **Weights:** sets the shares of the last week settled, when the rate limit allows. A validator whose state is new sets none until the week under way settles.
@@ -94,19 +96,19 @@ Problems caused by the miner (repo private or gone, hash mismatch, oversized fil
 
 ## 6. State and privacy
 
-- **`<state-dir>/state.json`** holds this round's results: the base model's and each package's aggregate scores, the commitments that score nothing and why, the retries under way and the records so far. Across rounds it keeps each commitment's package, the package each hotkey holds, the first block of each held or ghosted package, the first hotkey to commit each set of weights, the ghosts, the records and weights of the last complete ranking, commitments that could not be read when first tried, and the last blocks at which a read and a download worked. It never holds per-document results. Keep it private anyway. Under contract-v1.2 it holds the last three weeks instead: each week's documents by id, the base model's scores, every pack with its receipt and status and, once scored, its score and answer digest on every document, the confirmation documents' included, and the last block whose receipts were read. That is per-document detail of the hidden pool: keep it as private as the pool.
+- **`<state-dir>/state.json`** holds this round's results: the base model's and each package's aggregate scores, the commitments that score nothing and why, the retries under way and the records so far. Across rounds it keeps each commitment's package, the package each hotkey holds, the first block of each held or ghosted package, the first hotkey to commit each set of weights, the ghosts, the records and weights of the last complete ranking, commitments that could not be read when first tried, and the last blocks at which a read and a download worked. It never holds per-document results. Keep it private anyway. Under contract-v1.3 it holds the last three weeks instead: each week's documents by id, the base model's scores, every pack with its receipt and status and, once scored, its score and answer digest on every document, the confirmation documents' included, and the last block whose receipts were read. That is per-document detail of the hidden pool: keep it as private as the pool.
 - **`<state-dir>/sketches/`** holds a sketch of each package checked for copies, about 130 KB each, drawn from the state's secret; `state.json` lists the packages checked and the copies found. Neither is ever pruned, and every check reads all the sketches: 1,000 packages take about 130 MB.
 - **One network, subnet and contract per state.** The file records the network and subnet it belongs to, and the validator refuses to start with another one, or with a state written under another contract. The default `--state-dir` is per network, netuid and contract.
-- **Keep `state.json` and `sketches/` across restarts and upgrades.** Without them, re-commits lose their first block, a copy can be paid as the original once the original's owner moves on, and copies of packages read before are no longer found. Under contract-v1.2 a new state starts from the week under way, and sets no weights until that week settles.
+- **Keep `state.json` and `sketches/` across restarts and upgrades.** Without them, re-commits lose their first block, a copy can be paid as the original once the original's owner moves on, and copies of packages read before are no longer found. Under contract-v1.3 a new state starts from the week under way, or from the first week if that is later, and sets no weights until that week settles.
 - **Downloads** go to `<state-dir>/tmp` and are deleted after each evaluation.
-- **Private by default.** The validator writes everything with permissions for its own user only, and `state.json` is always `0600`: it holds the secret that seeds the audit sample. Only reports published to the shared folder are readable by others.
+- **Private by default.** The validator writes everything with permissions for its own user only, and `state.json` is always `0600`: it holds the secret that seeds what nobody else may predict.
 - **Disk.** A package is not downloaded if that would leave less than 2 GiB free; the validator logs an error and tries again later, and no miner is blamed. No weights file larger than a valid adapter can be (about 700 MB: every allowed module at rank 64 in F32) is downloaded, whatever `max_adapter_bytes` says.
 
 ## 7. Operating
 
 - **Run it under a process manager** (systemd, pm2) that restarts it. If the inference engine fails, the validator exits with code 1, and the restart gives it a fresh engine.
-- **Logs:** a line per commitment read (under contract-v1.2, per pack queued or refused, and per week drawn and settled), per evaluation, per submission that scores nothing for the round and why, and per weight update, with aggregate scores and error messages. They carry no document content, but a missing page or OCR file is named by its path, which contains the document id, and failed evaluations log a traceback: keep logs as private as the pool.
-- **Status heartbeat:** with `--status-url` (or `PECUNIA_STATUS_URL`) the validator sends a heartbeat to that address every 30 seconds and soon after its state changes. It holds the hotkey, the time, the round, the state (`idle`, `waiting_for_exam`, `evaluating`, `confirming`, `reporting`, `setting_weights` or `error`), the code's version, the evaluation under way (whose submission, documents done of how many, when it should end) and the last one's result (in contract-v2 rounds without its score, which the round's report publishes). Under contract-v1.2 it also carries the last week settled and each hotkey's paid submissions of the UTC day. A pack's job and result name the pack by its receipt (`committed_block`, `event`), and its exam result lists its documents' tiers and scores, and the base model's scores on them. Every pack ends with a result: its exam result, a refusal (`copy` or `over_daily_limit`), or `refused` `failed` when it scores nothing for good for any other reason; a package its hotkey had already had scored that week shows that result again. A confirmation run shows as `confirming`, and its result is never sent. It is made of fixed words, integers and hotkeys only, and signed by the hotkey after the prefix `pecunia-status-v1:` (`pecunia/status.py`). A heartbeat that fails is logged once and replaced by the next; it never slows the validator, and while the signer is setting weights a heartbeat waits for it at most 5 seconds.
+- **Logs:** a line per commitment read (under contract-v1.3, per pack queued or refused, and per week drawn and settled), per evaluation, per submission that scores nothing for the round and why, and per weight update, with aggregate scores and error messages. They carry no document content, but a missing page or OCR file is named by its path, which contains the document id, and failed evaluations log a traceback: keep logs as private as the pool.
+- **Status heartbeat:** with `--status-url` (or `PECUNIA_STATUS_URL`) the validator sends a heartbeat to that address every 30 seconds and soon after its state changes. It holds the hotkey, the time, the round, the state (`idle`, `evaluating`, `confirming`, `setting_weights` or `error`), the code's version, the evaluation under way (whose submission, documents done of how many, when it should end) and the last one's result: a submission's final score, never a document's, and never the base model's (its result carries no score). Under contract-v1.3 it also carries the last week settled and each hotkey's paid submissions of the UTC day, up to the contract's `submissions_per_day`. A pack's job and result name the pack by its receipt (`committed_block`, `event`), and its exam result carries its final score. Every pack ends with a result: its exam result, a refusal (`copy` or `over_daily_limit`), or `refused` `failed` when it scores nothing for good for any other reason; a package its hotkey had already had scored that week shows that result again. A confirmation run shows as `confirming`, and its result is never sent. It is made of fixed words, integers and hotkeys only, and signed by the hotkey after the prefix `pecunia-status-v1:` (`pecunia/status.py`). A heartbeat that fails is logged once and replaced by the next; it never slows the validator, and while the signer is setting weights a heartbeat waits for it at most 5 seconds.
 - **Upgrades:** weight updates carry the code's `VERSION_KEY`. When the subnet owner raises the chain's `weights_version`, older validators can no longer set weights, so upgrade.
 
 ## 8. Security
@@ -124,24 +126,24 @@ What is up to you:
 
    ```bash
    # as user pecunia-signer (owns ~/.bittensor/wallets, mode 0700); /run/pecunia is group pecunia, mode 0750
-   python neurons/signer.py --socket /run/pecunia/signer.sock --netuid N --wallet.name validator --wallet.hotkey default
+   python neurons/signer.py --socket /run/pecunia/signer.sock --wallet.name validator --wallet.hotkey default
    # as user pecunia (in group pecunia, cannot read the signer's home)
-   python neurons/validator.py --signer /run/pecunia/signer.sock --netuid N --benchmark ... --model-dir ...
+   python neurons/validator.py --signer /run/pecunia/signer.sock --benchmark ... --exam-file ... --model-dir ...
    ```
 
-   The signer sets weights, commits report hashes and signs status heartbeats, and nothing else (it would also accept an exam digest, which validators honour only from the owner's hotkey; `scripts/commit_exam.py` signs those with the owner's wallet directly). A flaw in the engine can then at worst set wrong weights while it lasts; it cannot take the key.
+   The signer sets weights and signs status heartbeats, and nothing else. A flaw in the engine can then at worst set wrong weights while it lasts; it cannot take the key.
 2. **Contain the validator.** Run it in a container or under a systemd unit with no other network than the chain node, Hugging Face and, with `--status-url`, the status service, a read-only base model and code, and write access to `--state-dir` only: for example `ProtectSystem=strict`, `ReadWritePaths=<state-dir>`, `PrivateTmp=yes`, `NoNewPrivileges=yes`. Never as root: it warns if it is.
 3. **Never put the coldkey on this machine.** Only the hotkey is needed, and with a signer only the signer has it.
-4. **Use a node you trust**, `--chain-endpoint` your own, and `--check-endpoint` a second one run by someone else: a node that lied about the past could move a round's deadline or hide reports, and under contract-v1.2 hide or invent paid submissions, or change a week's documents.
+4. **Use a node you trust**, `--chain-endpoint` your own, and `--check-endpoint` a second one run by someone else: a node that lied about the past could, under contract-v1.3, hide or invent paid submissions, or change a week's documents.
 
 ## 9. Dry run without a chain, Hugging Face or a GPU
 
 ```bash
-python neurons/validator.py --netuid 1 --benchmark <pool>/manifests/*.jsonl \
+python neurons/validator.py --netuid 1 --benchmark <pool>/manifests/*.jsonl --exam-file <exam file> \
     --fake-chain chain.json --local-hub hub/ --echo-engine --once --state-dir /tmp/pecunia-dry-run
 ```
 
-`--fake-chain` reads neurons and commitments from a JSON file, `--local-hub` fetches adapters from a folder, and `--echo-engine` answers with the ground truth instead of running a model. It checks that the pool loads and that its page and OCR files exist; it does not touch the chain, the wallet, Hugging Face or the model. `--echo-engine` and `--local-hub` are refused without `--fake-chain` or `--dry-run`, so a dry run never sets real weights. Its state stays apart from the real validator's: with `--fake-chain` the default `--state-dir` is `~/.pecunia/validator/fake-<netuid>`, and with `--dry-run`, `--echo-engine` or `--local-hub` on a real network it is `~/.pecunia/validator/<network>-<netuid>-dry-run` (with `-weeks` after the netuid under contract-v1.2). Under contract-v1.2 the fake chain's file also lists the receipts of paid commitments, under `paid`.
+`--fake-chain` reads neurons and commitments from a JSON file, `--local-hub` fetches adapters from a folder, and `--echo-engine` answers with the ground truth instead of running a model. It checks that the pool loads and that its page and OCR files exist; it does not touch the chain, the wallet, Hugging Face or the model. `--echo-engine` and `--local-hub` are refused without `--fake-chain` or `--dry-run`, so a dry run never sets real weights. Its state stays apart from the real validator's: with `--fake-chain` the default `--state-dir` is `~/.pecunia/validator/fake-<netuid>`, and with `--dry-run`, `--echo-engine` or `--local-hub` on a real network it is `~/.pecunia/validator/<network>-<netuid>-dry-run` (with `-weeks` after the netuid under contract-v1.3). Under contract-v1.3 the fake chain's file also lists the receipts of paid commitments, under `paid`.
 
 ## Troubleshooting
 
@@ -161,11 +163,15 @@ python neurons/validator.py --netuid 1 --benchmark <pool>/manifests/*.jsonl \
 | `…: scores nothing this round: …` | The submission's files break the contract or do not match the commitment, its repo turned private or gone after it was first read, or reading or downloading it kept failing for `max_retry_blocks` while that worked for others |
 | `…; a problem on this machine, retrying next pass` | A full disk, an unreadable benchmark file or no usable HTTP setup: fix it; no miner is penalised meanwhile |
 | `ignoring the commitment of …: not a valid Pecunia commitment` | That hotkey's on-chain commitment cannot be parsed; its earlier package is dropped |
-| `contract-v1.2 needs another release of this code: …` | The contract names a scorer, prompt or schema version this code does not implement: upgrade |
+| `contract-v1.3 needs another release of this code: …` | The contract names a scorer, prompt or schema version this code does not implement: upgrade |
 | `… holds the state for …, not …: use another --state-dir` | The state file belongs to another network or subnet |
 | `… holds the state of a contract-v1.1 validator: use another --state-dir` (or of another contract) | The state folder was written under another contract |
-| `contract-v1.2 reads paid submissions from the events of past blocks, and the chain node cannot serve block …` | The node keeps only recent state: use an archive node of your own |
-| `the pool has too few original US documents for a week: …` | Add original documents of the tiers named |
+| `the contract cannot be used: … is contract-v…, and this release of the code runs …` | The contract file and the code are of different releases: use the contract file that came with the code |
+| `--netuid … needs --network as well: …` (or `--network … needs --netuid as well`) | Name both to leave the contract's subnet, or neither to use it |
+| `the competition is closed: contract-v1.3 sets no first week, so no submission is read and no week settles` | Nothing to do until a contract sets the first week; the validator idles meanwhile |
+| `… holds weeks the competition of contract-v1.3 does not open …` | The state holds weeks before the contract's first week: use another `--state-dir` |
+| `contract-v1.3 reads paid submissions from the events of past blocks, and the chain node cannot serve block …` | The node keeps only recent state: use an archive node of your own |
+| `the pool has too few … invoices for a week: …` | Add the documents the message names |
 | `document … of the week is no longer in the pool: put it back, or the week cannot be scored` | A document the week drew was removed from the pool |
 | `the week's documents or the contract changed: every score of the week is worked out again` | Their files or the contract changed since the week's scores were worked out |
 | `… paid for submission 4 of a day that allows 3: refused, and not refunded` | A pack over the daily limit |
@@ -176,4 +182,7 @@ python neurons/validator.py --netuid 1 --benchmark <pool>/manifests/*.jsonl \
 | `the two chain nodes disagree about …` | The `--check-endpoint` node and the main one disagree about a receipt or a block hash: check both |
 | `… holds Qwen/Qwen3-VL-8B-Instruct at …, but the contract pins …` | The model directory holds another revision: download the pinned one |
 | `N page or OCR files of the benchmark are missing` | Fix the pool before starting |
+| `--exam-file is required` | Under contract-v1.3: pass the exam file that came with the pool (section 3) |
+| `the exam file cannot be used: …` | It is missing, or not the exam of this contract: ask the subnet owner for the current one |
+| `no exam file is loaded` | Code that draws a week ran without the exam file: pass `--exam-file` |
 | Exit with `the inference engine failed` | vLLM or the GPU failed; the process manager should restart the validator |

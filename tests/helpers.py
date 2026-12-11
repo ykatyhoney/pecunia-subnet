@@ -67,52 +67,6 @@ def make_pool(root: Path) -> Path:
     return manifest
 
 
-CONTRACT_V2 = contracts.load(contracts.V2_PATH)
-
-
-def make_exam_pools(root: Path, prefix: str = "", copies: int = 4, sealed: int = 2) -> dict:
-    """Pools for an exam: every schema example `copies` times, the first `sealed` copies in the sealed part and
-    the rest in the open part. Returns {part: [manifest path]}. Document ids are <prefix><example>-<copy>."""
-    for sub in ("pages", "annotations", "manifests", "ocr"):
-        (root / sub).mkdir(parents=True, exist_ok=True)
-    lines = {"open": [], "sealed": []}
-    for example in sorted(EXAMPLES.glob("*.json")):
-        gt = json.loads(example.read_text(encoding="utf-8"))
-        for copy in range(copies):
-            doc_id = f"{prefix}{example.stem.replace('_', '-')}-{copy}"
-            (root / "annotations" / f"{doc_id}.json").write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
-            Image.new("RGB", (64, 96), "white").save(root / "pages" / f"{doc_id}_p1.png")
-            (root / "ocr" / f"{doc_id}_p1.json").write_text(json.dumps(
-                {"engine": "test", "width": 64, "height": 96, "blocks": [{"label": "text", "bbox": [0, 0, 1, 1],
-                                                                          "text": doc_id}]}), encoding="utf-8")
-            lines["sealed" if copy < sealed else "open"].append(json.dumps({
-                "document_id": doc_id, "dataset_version": "test", "schema_version": "invoice-v1", "split": "exam",
-                "source": "test", "source_record_id": None, "license": "test", "origin": "synthetic",
-                "parent_document_id": None, "augmentation": [], "language": example.stem[:2], "country": None,
-                "document_type": gt["document_type"], "page_count": 1, "is_multi_page": False, "has_line_items": True,
-                "has_tax": True, "difficulty": "easy", "supplier_key": None, "template_key": None,
-                "original_path": f"pages/{doc_id}_p1.png", "original_sha256": "0" * 64,
-                "page_paths": [f"pages/{doc_id}_p1.png"], "ocr_paths": [f"ocr/{doc_id}_p1.json"],
-                "annotation_path": f"annotations/{doc_id}.json",
-                "annotation_levels": ["document", "field", "line_item", "financial"], "known_exceptions": []}))
-    manifests = {}
-    for part, found in lines.items():
-        if found:
-            path = root / "manifests" / f"{part}.jsonl"
-            path.write_text("\n".join(found) + "\n", encoding="utf-8")
-            manifests[part] = [path]
-    return manifests
-
-
-def make_exam(exams_root: Path, round_index: int, contract=CONTRACT_V2, copies: int = 4, sealed: int = 2) -> Path:
-    """An exam folder for the round, built from the schema examples; returns <exams_root>/<round>."""
-    from pecunia import exam as exams
-    pools = make_exam_pools(exams_root / f"pools-{round_index}", f"r{round_index}-", copies, sealed)
-    out = exams_root / str(round_index)
-    exams.build(out, round_index, pools, contract.qualifier_documents)
-    return out
-
-
 def encode(array, dtype: str) -> bytes:
     """A numpy array as the bytes of a safetensors tensor of `dtype`; BF16 is rounded to the nearest."""
     import numpy as np

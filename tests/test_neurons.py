@@ -828,8 +828,8 @@ def test_trials_keep_their_own_state(world, monkeypatch):
     manifest = tmp_path / "pool" / "manifests" / "test.jsonl"
     created = []
     monkeypatch.setattr(validator.chains, "BittensorChain", lambda *a, **k: created.append(a) or FakeChain(chain_path))
-    assert validator.main(["--netuid", "1", "--benchmark", str(manifest), "--local-hub", str(hub.root),
-                           "--echo-engine", "--dry-run", "--once"]) == 0
+    assert validator.main(["--network", "finney", "--netuid", "1", "--benchmark", str(manifest), "--local-hub",
+                           str(hub.root), "--echo-engine", "--dry-run", "--once"]) == 0
     assert (tmp_path / ".pecunia" / "validator" / "finney-1-dry-run" / "state.json").exists()
     assert not (tmp_path / ".pecunia" / "validator" / "finney-1").exists()
 
@@ -1052,19 +1052,12 @@ def test_an_empty_benchmark_is_refused_at_start_up(world):
                         "--local-hub", str(hub.root), "--echo-engine", "--once", "--state-dir", str(tmp_path / "s")])
 
 
-def test_the_state_is_private_and_published_reports_are_not(tmp_path):
+def test_the_state_is_private(tmp_path):
     import os
     import stat
-    from pecunia import report as reports
     state = validator.State(tmp_path / "state" / "state.json")
     state.save()
     assert stat.S_IMODE(os.stat(state.path).st_mode) == 0o600
-    old = os.umask(0o077)
-    try:
-        published = reports.LocalReports(tmp_path / "published").publish(3, "val", b"{}")
-    finally:
-        os.umask(old)
-    assert stat.S_IMODE(os.stat(published).st_mode) == 0o644
 
 
 def test_a_download_that_would_fill_the_disk_is_refused(world, monkeypatch, caplog):

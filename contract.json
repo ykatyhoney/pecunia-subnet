@@ -1,7 +1,7 @@
 {
-  "version": "contract-v1.2",
-  "netuid": null,
-  "network": "finney",
+  "version": "contract-v1.3",
+  "netuid": 661,
+  "network": "test",
   "base_model": "Qwen/Qwen3-VL-8B-Instruct",
   "base_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
   "schema_version": "invoice-v1",
@@ -31,12 +31,11 @@
   "round_seconds": 604800,
   "round_offset_seconds": 432000,
   "settle_seconds": 43200,
+  "first_week": null,
   "submission_channel": 1,
   "submission_fee": 150000000,
   "submissions_per_day": 3,
-  "exam_country": "US",
-  "exam_tiers": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-  "documents_per_tier": 2,
+  "exam_documents": 40,
   "margin": 0.015,
-  "pay": "score"
+  "pay": "gain"
 }

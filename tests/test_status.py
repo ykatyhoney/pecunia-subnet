@@ -42,7 +42,7 @@ def good() -> dict:
     return {"v": 1, "hotkey": VALIDATOR, "ts": 1_800_000_000, "round": 5, "state": "evaluating", "version": "0.2.0",
             "job": {"kind": "exam", "miner": MINER, "documents_done": 1, "documents_total": 2,
                     "started_at": 1_799_999_000, "eta_at": None},
-            "last_result": {"round": 4, "kind": "baseline", "miner": None, "score_micro": 500_000, "full": True,
+            "last_result": {"round": 4, "kind": "exam", "miner": MINER, "score_micro": 500_000, "full": True,
                             "ok": True, "finished_at": 1_799_990_000}}
 
 
@@ -78,8 +78,8 @@ def test_an_evaluation_ends_with_its_result_and_sets_the_pace_of_the_next():
     clock.t += 300
     now.end(0.7123456, True, True)
     assert now.state == "idle" and now.job is None
-    assert now.last == {"round": 7, "kind": "baseline", "miner": None, "score_micro": 712346, "full": True,
-                        "ok": True, "finished_at": clock.t}
+    assert now.last == {"round": 7, "kind": "baseline", "miner": None, "score_micro": None, "full": True,
+                        "ok": True, "finished_at": clock.t}   # the base model's score is never shown
     now.begin("exam", MINER, 50)
     assert now.job["eta_at"] == clock.t + 150   # 3 seconds a document, as the last one took
     clock.t += 10
@@ -89,6 +89,9 @@ def test_an_evaluation_ends_with_its_result_and_sets_the_pace_of_the_next():
         now.begin("exam", MINER, 1)
         now.end(score, True, True)
         assert now.last["score_micro"] is None
+    now.begin("exam", MINER, 1)
+    now.end(0.7123456, True, True)
+    assert now.last["score_micro"] == 712346    # a submission's score, in millionths
     now.begin("exam", MINER, 30)
     assert now.job["eta_at"] == clock.t + 90    # failures and instant ends leave the pace alone
 
@@ -114,13 +117,13 @@ def test_states_and_the_end_of_an_error():
     now = status.Status(Clock())
     assert now.set("setting_weights") == "idle"
     now.begin("exam", MINER, 10)
-    assert now.set("reporting") == "evaluating" and now.job is None   # any other state ends the evaluation
+    assert now.set("setting_weights") == "evaluating" and now.job is None   # any other state ends the evaluation
     now.set("error")
     now.resume(3)
     assert now.state == "idle" and now.round == 3
-    now.set("waiting_for_exam")
+    now.set("setting_weights")
     now.resume(4)
-    assert now.state == "waiting_for_exam"   # still waiting
+    assert now.state == "setting_weights"   # only an error ends with a new pass
     now.begin("confirm", MINER, 5)
     assert now.state == "confirming"
     with pytest.raises(ValueError):
@@ -154,16 +157,15 @@ def test_states_and_the_end_of_an_error():
     lambda b: b.update(paid_today={"alice": 1}),             # not an address
     lambda b: b.update(paid_today=[MINER]),
     lambda b: b.update(settled_round=-1),
-    lambda b: b["job"].update(tiers=[0, 1]),                 # tiers run from 1
-    lambda b: b["job"].update(tiers=[1, 21]),
-    lambda b: b["job"].update(scores_micro=[1]),             # scores need their tiers...
-    lambda b: b["job"].update(tiers=[1, 2], scores_micro=[1]),   # ...one for each
-    lambda b: b["job"].update(base_scores_micro=[1]),        # a result's field
-    lambda b: b["last_result"].update(tiers=[1] * 65),       # at most 64 documents
-    lambda b: b["last_result"].update(tiers=[1], scores_micro=[1_000_001]),
-    lambda b: b["last_result"].update(average_micro=0.5),
-    lambda b: b["last_result"].update(days=0),
-    lambda b: b["last_result"].update(days=8),
+    lambda b: b["job"].update(scores_micro=[1]),             # a submission's final score only: no document's
+    lambda b: b["last_result"].update(scores_micro=[500_000]),
+    lambda b: b["last_result"].update(tiers=[1]),
+    lambda b: b["last_result"].update(average_micro=500_000),
+    lambda b: b["last_result"].update(base_scores_micro=[100_000]),   # and nothing of the base model's
+    lambda b: b["last_result"].update(base_average_micro=100_000),
+    lambda b: b["last_result"].update(kind="baseline", miner=None),   # a baseline's result carries no score
+    lambda b: b["last_result"].update(kind="confirm"),                # a confirmation's result is never sent,
+    lambda b: b["last_result"].update(kind="confirm", score_micro=None),   # with a score or without
     lambda b: b["last_result"].update(refused="over_daily_limit", copy_of=MINER),
     lambda b: b["last_result"].update(refused="slow"),       # a reason that is not one
     lambda b: b["last_result"].update(copy_of=MINER),        # an original named for no copy
@@ -179,39 +181,43 @@ def test_states_and_the_end_of_an_error():
 def test_check_refuses_anything_else(change):
     body = good()
     change(body)
-    assert not status.check(body)
+    assert not status.check(body, 3)   # 3: the contract's submissions_per_day
 
 
-def test_a_weekly_heartbeat_lists_a_packs_documents_and_the_days_paid_submissions():
+def test_a_weekly_heartbeat_shows_a_packs_final_score_only_and_the_days_paid_submissions():
     clock, other, idle = Clock(), ss58(3), ss58(4)
     now = status.Status(clock)
     now.resume(2971)
-    now.week(2970, {MINER: 4, other: 1, idle: 0})
-    now.begin("baseline", None, 4, [1, 1, 2, 2])
-    now.end(0.25, True, True, scores=[0.1, 0.2, 0.3, 0.4])
-    now.begin("exam", MINER, 4, [1, 1, 2, 2], pack=(120, 3))   # the pack paid for by the 4th event of block 120
+    now.week(2970, {MINER: 4, other: 1, idle: 0}, 3)        # 3: the contract's submissions_per_day
+    now.begin("baseline", None, 4)
+    now.end(0.25, True, True)
     body = now.body(VALIDATOR, "0.2.0", clock())
-    assert status.check(body) and body["job"]["tiers"] == [1, 1, 2, 2] and body["job"]["scores_micro"] == [None] * 4
+    assert status.check(body, 3) and body["last_result"]["score_micro"] is None   # the base model's is never shown
+    now.begin("exam", MINER, 4, pack=(120, 3))                # the pack paid for by the 4th event of block 120
+    body = now.body(VALIDATOR, "0.2.0", clock())
+    assert status.check(body, 3) and set(body["job"]) == status.JOB | set(status.PACK)
     assert (body["job"]["committed_block"], body["job"]["event"]) == (120, 3)
-    now.end(0.5, True, True, scores=[0.5, 0.5, 0.25, 0.75], base=[0.1, 0.2, 0.3, 0.4])
+    now.end(0.5, True, True)
     now.begin("confirm", MINER, 4, pack=(120, 3))
-    assert now.state == "confirming" and status.check(now.body(VALIDATOR, "0.2.0", clock()))
+    assert now.state == "confirming" and status.check(now.body(VALIDATOR, "0.2.0", clock()), 3)
     now.end(None, True, True, shown=False)                   # a confirmation's result is never shown
     body = now.body(VALIDATOR, "0.2.0", clock())
-    assert status.check(body)
+    assert status.check(body, 3)
     assert body["paid_today"] == {MINER: 3, other: 1} and body["settled_round"] == 2970   # at most 3 are shown
     assert body["last_result"] == {
         "round": 2971, "kind": "exam", "miner": MINER, "score_micro": 500_000, "full": True, "ok": True,
-        "finished_at": clock.t, "tiers": [1, 1, 2, 2], "scores_micro": [500_000, 500_000, 250_000, 750_000],
-        "days": 1, "average_micro": 500_000, "base_scores_micro": [100_000, 200_000, 300_000, 400_000],
-        "base_average_micro": 250_000, "committed_block": 120, "event": 3}
+        "finished_at": clock.t, "committed_block": 120, "event": 3}
     now.refused(other, "over_daily_limit", pack=(130, 0))
     body = now.body(VALIDATOR, "0.2.0", clock())
-    assert status.check(body) and (body["last_result"]["committed_block"], body["last_result"]["event"]) == (130, 0)
+    assert status.check(body, 3) and (body["last_result"]["committed_block"], body["last_result"]["event"]) == (130, 0)
     now.refused(other, "failed", pack=(140, 2))                # a pack that scores nothing for good
     body = now.body(VALIDATOR, "0.2.0", clock())
-    assert status.check(body) and body["last_result"]["refused"] == "failed" and "copy_of" not in body["last_result"]
+    assert status.check(body, 3) and body["last_result"]["refused"] == "failed" and "copy_of" not in body["last_result"]
     assert "settled_round" not in status.Status(clock).body(VALIDATOR, "0.2.0", clock())   # only once it is known
+    now.week(2970, {MINER: 4}, 5)                             # a contract that allows 5 a day shows 4
+    body = now.body(VALIDATOR, "0.2.0", clock())
+    assert body["paid_today"] == {MINER: 4} and status.check(body, 5) and not status.check(body, 3)
+    assert not status.check(body)                             # no paid submission is shown without the contract's limit
 
 
 def test_heartbeats_are_signed_and_each_is_newer_than_the_last():

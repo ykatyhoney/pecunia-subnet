@@ -142,7 +142,7 @@ def test_a_page_image_that_cannot_be_read_is_not_the_adapters_fault(tmp_path, ad
         engine_with(FakeLLM()).run(adapter, [Request("a", (tmp_path / "missing.png",), "system", "a")])
 
 
-# --- contract-v2: results say whether the adapter finished its answer -----------------------------------------
+# --- results say whether the adapter finished its answer --------------------------------------------------
 
 class Cutting(FakeLLM):
     """Answers to texts ending in "long" stop at the token limit."""

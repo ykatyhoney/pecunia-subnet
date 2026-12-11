@@ -23,7 +23,7 @@ state.json
 /models/
 /pecunia-datasets/
 
-# Adapters and training output (train_lora.py writes <out>/ and <out>-checkpoints/)
+# Adapters and training output
 /adapter/
 /adapter-pages/
 /adapter-checkpoints/
@@ -72,7 +72,7 @@ dist/
 wheels/
 pip-wheel-metadata/
 
-# Virtual environments (train needs its own, see pyproject.toml)
+# Virtual environments
 .venv/
 .venv-*/
 venv/
@@ -117,4 +117,3 @@ desktop.ini
 .claude/settings.local.json
 plan.md
 diagram.md
-scripts/discord_remark.py

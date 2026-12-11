@@ -102,32 +102,21 @@ def test_the_reason_weights_cannot_be_set_is_logged(caplog):
     assert "holds no uid" in caplog.text and "again in 60 blocks" in caplog.text
 
 
-# --- contract-v2: the clock and the past ----------------------------------------------------------------------
+# --- the clock -------------------------------------------------------------------------------------------------
 
-def test_the_fake_chain_keeps_a_clock_and_a_past(tmp_path):
+def test_the_fake_chain_keeps_a_clock(tmp_path):
     from pecunia.chain import FakeChain
     chain = FakeChain(tmp_path / "chain.json", hotkey="alice")
-    chain.data.update(block=100, genesis=1_000_000)
-    chain.add_neuron(Neuron(1, "alice", 0.0, False, 5))
-    chain.add_neuron(Neuron(2, "bob", 0.0, False, 150))
-    chain.commit("first")
-    chain.data["block"] = 200
-    chain.commit("second")
-    chain.data["commitments"]["bob"] = {"data": "written straight into the file", "block": 180}
+    chain.data.update(block=200, genesis=1_000_000)
     chain.save()
     chain = FakeChain(tmp_path / "chain.json", hotkey="alice")
     assert (chain.time(), chain.timestamp(100)) == (1_000_000 + 200 * 12, 1_000_000 + 100 * 12)
     assert chain.block_at(1_000_000 + 150 * 12 + 11) == 150 and chain.block_at(1_000_000 + 151 * 12) == 151
     assert chain.block_at(10 ** 12) == 200 and chain.block_at(0) == 0  # never past the head, never below zero
-    assert chain.commitments_at(99) == []
-    assert chain.commitments_at(150) == [Commitment("alice", "first", 100)]
-    assert {c.hotkey: c for c in chain.commitments_at(200)} == {
-        "alice": Commitment("alice", "second", 200), "bob": Commitment("bob", "written straight into the file", 180)}
-    assert [n.hotkey for n in chain.neurons_at(100)] == ["alice"] and len(chain.neurons_at(150)) == 2
 
 
-def with_blocks(stamps: dict, metagraphs: dict | None = None) -> BittensorChain:
-    """A BittensorChain whose SDK knows these block timestamps (block -> unix seconds) and past metagraphs."""
+def with_blocks(stamps: dict) -> BittensorChain:
+    """A BittensorChain whose SDK knows these block timestamps (block -> unix seconds)."""
     from datetime import datetime, timezone
     asked = []
 
@@ -139,10 +128,7 @@ def with_blocks(stamps: dict, metagraphs: dict | None = None) -> BittensorChain:
     async def head():
         return max(stamps)
 
-    async def get_metagraph(netuid, block=None, commitments=True):
-        return (metagraphs or {}).get(block)
-
-    client = SimpleNamespace(timestamp=timestamp, block=head, subnets=SimpleNamespace(metagraph=get_metagraph))
+    client = SimpleNamespace(timestamp=timestamp, block=head)
 
     class Subtensor:
         def __init__(self, network):
@@ -178,13 +164,3 @@ def test_the_block_at_a_time_is_found_by_its_timestamp():
     import pytest
     with pytest.raises(RuntimeError, match="as old as"):
         chain.block_at(stamps[1] - 1)
-
-
-def test_neurons_and_commitments_as_they_stood_at_a_block():
-    then = Metagraph([neuron(3, "me", SimpleNamespace(data="old", block=40)), neuron(4, "gone")], "owner")
-    chain = with_blocks({50: 600, 60: 720}, {50: then})
-    assert chain.commitments_at(50) == [Commitment("me", "old", 40)]
-    assert [n.hotkey for n in chain.neurons_at(50)] == ["me", "gone"]
-    import pytest
-    with pytest.raises(RuntimeError, match="did not exist"):
-        chain.neurons_at(60)

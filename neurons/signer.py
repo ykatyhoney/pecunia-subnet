@@ -1,13 +1,14 @@
-"""Pecunia signer: hold the validator's hotkey; set weights, commit report hashes and sign heartbeats over a socket.
+"""Pecunia signer: hold the validator's hotkey; set weights and sign heartbeats over a socket.
 
 Run it as its own user, the only one that can read the wallet, and the validator as another user that can reach
 the socket (pecunia/signer.py says what may be asked; docs/validator-guide.md, Security, shows a setup):
 
-  python neurons/signer.py --socket /run/pecunia/signer.sock --netuid N \
-      --wallet.name validator --wallet.hotkey default
-  python neurons/validator.py --signer /run/pecunia/signer.sock --netuid N ...
+  python neurons/signer.py --socket /run/pecunia/signer.sock --wallet.name validator --wallet.hotkey default
+  python neurons/validator.py --signer /run/pecunia/signer.sock ...
 
-The validator then never opens a wallet file. --fake-chain serves a chain kept in a JSON file, for trials.
+The validator then never opens a wallet file. The contract names the network and subnet, as for the validator:
+--netuid or --network on its own may only repeat the contract's, and another subnet needs both. --fake-chain
+serves a chain kept in a JSON file, for trials.
 """
 from __future__ import annotations
 
@@ -51,15 +52,19 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     os.umask(0o077)
 
-    contract = contracts.load(args.contract)
-    netuid = args.netuid if args.netuid is not None else contract.netuid
-    if netuid is None and not args.fake_chain:
-        parser.error("--netuid is required until the contract names the subnet")
+    try:
+        contract = contracts.load(args.contract)
+    except (OSError, ValueError) as exc:
+        parser.error(f"the contract cannot be used: {exc}")
     if args.fake_chain:
         chain = FreshFakeChain(Path(args.fake_chain), args.wallet_hotkey)
     else:
-        chain = chains.BittensorChain(args.network or contract.network, netuid, args.wallet_name, args.wallet_hotkey,
-                                      args.wallet_path, args.chain_endpoint)
+        try:
+            network, netuid = contracts.subnet(contract, args.netuid, args.network)
+        except ValueError as exc:
+            parser.error(str(exc))
+        chain = chains.BittensorChain(network, netuid, args.wallet_name, args.wallet_hotkey, args.wallet_path,
+                                      args.chain_endpoint)
     server = signer.Server(Path(args.socket), chain)
     log.info("signing for %s on %s", chain.hotkey, args.socket)
     try:

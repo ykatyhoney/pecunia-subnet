@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pecunia import contract as contracts, exam as exams, report as reports, signer
+from pecunia import contract as contracts, signer
 from pecunia.chain import BittensorChain, ChainMismatch, CheckedChain, FakeChain, Neuron
 from tests.helpers import make_adapter
 
@@ -44,21 +44,17 @@ def serving(tmp_path):
     server.server_close()
 
 
-def test_the_signer_sets_weights_and_commits_reports_and_exams(serving):
+def test_the_signer_sets_weights(serving):
     path, chain_path = serving
     client = signer.Client(path)
     assert client.call("hotkey") == "validator" and client.call("can_set_weights") is True
     client.call("set_weights", weights={"1": 0.25, "5": 0.75})
     assert FakeChain(chain_path).data["weights"] == {"1": 0.25, "5": 0.75}
-    for text in (reports.commitment(3, "a" * 64), exams.commitment(4, "b" * 64)):
-        client.call("commit", data=text)
-        assert FakeChain(chain_path).data["commitments"]["validator"]["data"] == text
     assert oct(Path(path).stat().st_mode & 0o777) == "0o660"   # its owner and group only
 
 
 @pytest.mark.parametrize("op, fields, message", [
-    ("commit", {"data": "alice/adapter@" + "1" * 40 + ":" + "2" * 32}, "only a report hash or an exam digest"),
-    ("commit", {"data": "report:3:" + "a" * 63}, "only a report hash"),
+    ("commit", {"data": "alice/adapter@" + "1" * 40 + ":" + "2" * 32}, "unknown request"),   # nothing is committed
     ("set_weights", {"weights": {}}, "weights must map"),
     ("set_weights", {"weights": {"-1": 1.0}}, "not an integer"),
     ("set_weights", {"weights": {"1": float("nan")}}, "not a finite number"),
@@ -113,7 +109,7 @@ def test_a_validator_with_a_signer_opens_no_wallet(serving, tmp_path, monkeypatc
                         lambda *a, **k: made.append((a, k)) or FakeChain(chain_path, hotkey=k["hotkey_address"]))
     monkeypatch.setattr(validator.model_files, "verify", lambda *a: 0)
     monkeypatch.setattr(validator, "VLLMEngine", lambda *a: SimpleNamespace())
-    validator.main(["--netuid", "1", "--benchmark", str(manifest), "--model-dir", str(tmp_path), "--once",
+    validator.main(["--network", "finney", "--netuid", "1", "--benchmark", str(manifest), "--model-dir", str(tmp_path), "--once",
                     "--state-dir", str(tmp_path / "state2"), "--signer", str(path), "--dry-run"])
     assert made and all(a[2:5] == (None, None, None) and k["hotkey_address"] == "validator" for a, k in made)
 
@@ -130,23 +126,46 @@ def test_a_read_only_chain_signs_nothing(monkeypatch):
 
 
 def test_the_past_is_used_only_where_two_nodes_agree(tmp_path):
-    def node(name, commitments):
+    def node(name):
         chain = FakeChain(tmp_path / f"{name}.json")
-        chain.data.update(block=1000, history=[{"hotkey": h, "data": d, "block": b} for h, d, b in commitments])
-        chain.add_neuron(Neuron(1, "alice", 0.0, False, 1))
+        chain.data.update(block=1000)
         return chain
-    honest = [("alice", "a1", 100), ("bob", "b1", 200)]
-    checked = CheckedChain(node("one", honest), node("two", honest))
+    checked = CheckedChain(node("one"), node("two"))
     block = checked.block_at(checked.timestamp(500) + 5)
-    assert block == 500 and len(checked.commitments_at(block)) == 2 and len(checked.neurons_at(block)) == 1
-    lying = CheckedChain(node("three", honest), node("four", [("alice", "a1", 100)]))   # hides bob's commitment
-    with pytest.raises(ChainMismatch, match="commitments at block 500"):
-        lying.commitments_at(500)
-    behind = node("five", honest)
+    assert block == 500 and checked.block_hash(block) == node("one").block_hash(500)
+    other = node("four")
+    other.data["genesis"] = 1                                          # another chain: other block hashes
+    with pytest.raises(ChainMismatch, match="hash of block 500"):
+        CheckedChain(node("three"), other).block_hash(500)
+    behind = node("five")
     behind.data["block"] = 400
     with pytest.raises(ChainMismatch, match="has not reached"):
-        CheckedChain(node("six", honest), behind).block_at(checked.timestamp(500))
-    clock = node("seven", honest)
-    clock.data["block_seconds"] = 6                                    # another clock: another deadline block
+        CheckedChain(node("six"), behind).block_at(checked.timestamp(500))
+    clock = node("seven")
+    clock.data["block_seconds"] = 6                                    # another clock: another block at that time
     with pytest.raises(ChainMismatch):
-        CheckedChain(node("eight", honest), clock).block_at(checked.timestamp(500))
+        CheckedChain(node("eight"), clock).block_at(checked.timestamp(500))
+
+
+def test_the_signer_leaves_the_contracts_subnet_only_when_told_both_network_and_subnet(tmp_path, monkeypatch):
+    cli, made = load("neurons/signer.py"), []
+
+    class Opened(Exception):
+        pass
+
+    def opened(network, netuid, *rest):
+        made.append((network, netuid))
+        raise Opened                                                   # stops before the socket is served
+
+    monkeypatch.setattr(cli.chains, "BittensorChain", opened)
+    monkeypatch.setattr(cli.os, "umask", lambda mask: mask)
+    shipped = ["--socket", str(tmp_path / "signer.sock"), "--contract", str(ROOT / "contract.json")]
+    for alone in (["--network", "finney"], ["--network", "local"], ["--netuid", "5"]):
+        with pytest.raises(SystemExit):
+            cli.main(shipped + alone)
+    assert made == []                                                  # refused before any chain was opened
+    for flags, subnet in (([], ("test", 661)), (["--netuid", "661"], ("test", 661)), (["--network", "test"], ("test", 661)),
+                          (["--network", "finney", "--netuid", "5"], ("finney", 5))):
+        with pytest.raises(Opened):
+            cli.main(shipped + flags)
+        assert made.pop() == subnet

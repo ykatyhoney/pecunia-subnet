@@ -1,5 +1,6 @@
-"""contract-v1.2: a competition every week. Its clock, the week's documents, the rules that settle a week, the receipts
-submissions are read from, and the validator and the miner that follow it."""
+"""The weekly contract: a competition every week, from the contract's first week on. Its clock, its opening, the
+week's documents, the rules that settle a week, the receipts submissions are read from, and the validator and the
+miner that follow it."""
 import dataclasses
 import hashlib
 import importlib.util
@@ -21,7 +22,12 @@ from tests.helpers import EXAMPLES, make_adapter
 
 ROOT = Path(__file__).resolve().parents[1]
 WEEKLY = contracts.load()
-SMALL = dataclasses.replace(WEEKLY, exam_tiers=[1, 2])   # 4 exam and 4 confirmation documents a week
+PUBLIC = {name: value for name, value in dataclasses.asdict(WEEKLY).items() if name not in contracts.EXAM_FIELDS}
+EXAM = {"contract": WEEKLY.version, "exam_country": "ZZ", "exam_tiers": [1, 2], "documents_per_tier": 2,
+        "exam_captures": [0, 0]}         # a test exam: the subnet's own is in the owner's exam file, not in this repo
+SMALL = dataclasses.replace(WEEKLY, exam_documents=4, first_week=2971,   # 4 exam and 4 confirmation documents, open
+                            **{name: EXAM[name] for name in contracts.EXAM_FIELDS})   # from block 0 of the fake chain
+CAPTURED = dataclasses.replace(SMALL, exam_captures=[1, 2])   # tier 1: a scan or photo and an original; tier 2: two
 FIRST = 1797292800                                       # Tuesday 2026-12-15 00:00 UTC: week 2971 begins
 WEEK_BLOCKS, DAY_BLOCKS = 604800 // 12, 86400 // 12      # on the fake chain, block 0 is FIRST and blocks are 12 s
 FEE = WEEKLY.submission_fee
@@ -38,9 +44,11 @@ def load(name):
 miner, validator = load("miner"), load("validator")
 
 
-def make_week_pool(root: Path, tiers=(1, 2), per_tier: int = 4) -> Path:
-    """US originals, per_tier of each tier, made from the schema examples with a page and its OCR each; and documents
-    no week may draw: one of another country, a capture of an original, one without a tier. Returns the manifest."""
+def make_week_pool(root: Path, tiers=(1, 2), per_tier: int = 4, captured: int = 0) -> Path:
+    """Originals of a test country, ZZ, per_tier of each tier, made from the schema examples with a page and its OCR
+    each; a scan of one of them; `captured` invoices of each tier that are in the pool only as a scan or a photo, in
+    turn; and documents no week may draw: one of another country, an altered copy that is no scan or photo, one
+    without a tier. Returns the manifest."""
     for sub in ("pages", "annotations", "manifests", "ocr"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     examples, lines = sorted(EXAMPLES.glob("*.json")), []
@@ -55,7 +63,7 @@ def make_week_pool(root: Path, tiers=(1, 2), per_tier: int = 4) -> Path:
         lines.append(json.dumps({
             "document_id": doc_id, "dataset_version": "test", "schema_version": "invoice-v1", "split": "hidden",
             "source": "test", "source_record_id": None, "license": "test", "origin": "synthetic",
-            "parent_document_id": None, "augmentation": [], "language": "en", "country": "US",
+            "parent_document_id": None, "augmentation": [], "language": "en", "country": "ZZ",
             "document_type": gt["document_type"], "page_count": 1, "is_multi_page": False, "has_line_items": True,
             "has_tax": True, "difficulty": "tier01", "supplier_key": None, "template_key": None,
             "original_path": f"pages/{doc_id}_p1.png", "original_sha256": "0" * 64,
@@ -64,10 +72,15 @@ def make_week_pool(root: Path, tiers=(1, 2), per_tier: int = 4) -> Path:
             "annotation_levels": ["document", "field", "line_item", "financial"], "known_exceptions": [], **changes}))
 
     for n, (tier, i) in enumerate((tier, i) for tier in tiers for i in range(per_tier)):
-        add(f"us-t{tier:02d}-{i}", examples[n % len(examples)], difficulty=f"tier{tier:02d}")
+        add(f"zz-t{tier:02d}-{i}", examples[n % len(examples)], difficulty=f"tier{tier:02d}")
+    for n, (tier, i) in enumerate((tier, i) for tier in tiers for i in range(captured)):
+        kind = ("scan:300dpi", "photo:handheld")[i % 2]
+        add(f"zz-t{tier:02d}-c{i}-{kind[:4]}", examples[n % len(examples)], difficulty=f"tier{tier:02d}",
+            origin="augmented", parent_document_id=f"zz-t{tier:02d}-c{i}", augmentation=["print", kind, "jpeg:85"])
     add("de-t01-0", examples[0], country="DE")
-    add("us-t01-0-scan", examples[0], parent_document_id="us-t01-0", augmentation=["scan:300dpi"])
-    add("us-easy-0", examples[0], difficulty="easy")
+    add("zz-t01-0-scan", examples[0], parent_document_id="zz-t01-0", augmentation=["scan:300dpi"])
+    add("zz-t01-1-copy", examples[0], parent_document_id="zz-t01-1", augmentation=["rotate:3", "jpeg:40"])
+    add("zz-easy-0", examples[0], difficulty="easy")
     manifest = root / "manifests" / "pool.jsonl"
     manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return manifest
@@ -155,6 +168,13 @@ def by_fill(blanked: dict):
     return lambda folder: blanked[fill_of(folder)]
 
 
+def contract_file(root: Path, **changes) -> str:
+    """The shipped contract with `changes`, written to a file for the command line."""
+    path = root / f"contract-{len(list(root.glob('contract-*.json')))}.json"
+    path.write_text(json.dumps({**PUBLIC, **changes}), encoding="utf-8")
+    return str(path)
+
+
 def step(w, block: int, eng, state, contract=SMALL, hub=None, gate=None):
     return validator.week_step(at(w, block), hub or w.hub, eng, contract, 1, w.pool, state, w.tmp / "work",
                                gate=gate)
@@ -215,9 +235,15 @@ def test_weeks_start_on_tuesday_at_midnight_utc():
 
 
 def test_the_shipped_contract_is_the_weekly_one():
-    assert isinstance(WEEKLY, contracts.WeeklyContract) and WEEKLY.version == "contract-v1.2"
+    assert isinstance(WEEKLY, contracts.WeeklyContract) and WEEKLY.version == contracts.WEEKLY_VERSION == "contract-v1.3"
+    assert WEEKLY.first_week is None                                # closed: the owner opens it with a first week
+    assert (WEEKLY.network, WEEKLY.netuid) == ("test", 661)         # the testnet subnet, so --netuid alone stays there
     assert (WEEKLY.submission_channel, WEEKLY.submission_fee, WEEKLY.submissions_per_day) == (1, 150_000_000, 3)
-    assert (WEEKLY.exam_country, WEEKLY.exam_tiers, WEEKLY.documents_per_tier) == ("US", list(range(1, 11)), 2)
+    assert (WEEKLY.pay, WEEKLY.margin) == ("gain", 0.015)
+    exam = WEEKLY.exam_documents
+    assert exam == 40                                               # and as many to confirm on
+    assert exam * WEEKLY.max_seconds_per_document <= WEEKLY.max_seconds_per_evaluation   # 1,200 s of 1,800
+    assert all(getattr(WEEKLY, name) is None for name in contracts.EXAM_FIELDS)   # what they are: the owner's exam file
     earlier = contracts.load(contracts.V1_PATH)
     assert isinstance(earlier, contracts.Contract) and earlier.version == "contract-v1.1"
     same = ("base_model", "base_revision", "max_lora_rank", "lora_module_pattern", "module_shapes", "max_pages")
@@ -232,28 +258,88 @@ def test_the_shipped_contract_is_the_weekly_one():
     {"submission_channel": 256},
     {"submission_fee": 0},
     {"submissions_per_day": 0},
-    {"exam_tiers": []},
-    {"exam_tiers": [1, 1]},
-    {"exam_tiers": [21]},
-    {"exam_country": ""},
-    {"documents_per_tier": 0},
+    {"exam_documents": 0},
+    {"exam_documents": True},
+    {"exam_tiers": [1, 2]},               # what the exam is made of is never in the contract file
+    {"exam_captures": None},
     {"margin": 1},
     {"pay": "rank"},
     {"round_blocks": 7200},               # a contract-v1.1 field
+    {"first_week": -1},                   # null, or a week number
+    {"first_week": "2975"},
+    {"first_week": True},
+    {"network": ""},
+    {"netuid": -1},
+    {"max_seconds_per_evaluation": 1199},  # less than 40 documents at 30 s each
+    {"exam_documents": 61},               # 61 documents at 30 s each are more than 1,800 s
+    {"exam_documents": 60, "max_seconds_per_evaluation": 1799},
 ])
 def test_a_contract_that_cannot_describe_a_week_is_refused(tmp_path, change):
     path = tmp_path / "contract.json"
-    path.write_text(json.dumps({**dataclasses.asdict(WEEKLY), **change}), encoding="utf-8")
+    path.write_text(json.dumps({**PUBLIC, **change}), encoding="utf-8")
     with pytest.raises(ValueError):
         contracts.load(path)
 
 
-def test_each_week_draws_an_exam_and_a_confirmation_from_us_originals(tmp_path):
+def test_the_exam_comes_from_the_owners_exam_file_and_nothing_is_drawn_without_one(tmp_path):
+    small, path = dataclasses.replace(WEEKLY, exam_documents=4), tmp_path / "exam.json"
+    path.write_text(json.dumps(EXAM), encoding="utf-8")
+    assert contracts.with_exam(small, path) == dataclasses.replace(small, **{n: EXAM[n] for n in contracts.EXAM_FIELDS})
+    pool = benchmark.load_pool([make_week_pool(tmp_path / "pool")])
+    assert [len(part) for part in weekly.draw(contracts.with_exam(small, path), pool, 1, 2971)] == [4, 4]
+    for use in (lambda: weekly.draw(small, pool, 1, 2971), lambda: weekly.eligible(small, pool[0].entry),
+                lambda: weekly.check_documents(small, pool[:4])):
+        with pytest.raises(ValueError, match="no exam file is loaded"):   # no default exam: nothing is drawn
+            use()
+    with pytest.raises(OSError):
+        contracts.with_exam(small, tmp_path / "missing.json")
+    with pytest.raises(ValueError, match="has no weekly exam"):
+        contracts.with_exam(contracts.load(contracts.V1_PATH), path)
+    path.write_bytes(b"\xff\xfe{")
+    with pytest.raises(ValueError, match="not an exam file"):
+        contracts.with_exam(small, path)
+
+
+@pytest.mark.parametrize("change", [
+    {"contract": "contract-v1.1"},        # the exam of another contract
+    {"contract": None},
+    {"exam_tiers": []},
+    {"exam_tiers": [1, 1]},
+    {"exam_tiers": [21]},
+    {"exam_tiers": [[1], 2]},
+    {"exam_country": ""},
+    {"documents_per_tier": 0},
+    {"documents_per_tier": 2.0},
+    {"exam_captures": [0]},               # one count for each exam tier
+    {"exam_captures": [0, 3]},            # at most documents_per_tier
+    {"exam_captures": [0, -1]},
+    {"exam_captures": [0, True]},
+    {"exam_captures": 1},
+    {"exam_tiers": [1, 2, 3], "exam_captures": [0, 0, 0]},   # 6 documents, and the contract's exam has 4
+    {"seed": 1},                          # a field no exam file has
+    {"exam_captures": ...},               # a field missing
+])
+def test_an_exam_file_that_is_not_an_exam_of_the_contract_is_refused(tmp_path, change):
+    path = tmp_path / "exam.json"
+    path.write_text(json.dumps({k: v for k, v in {**EXAM, **change}.items() if v is not ...}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        contracts.with_exam(dataclasses.replace(WEEKLY, exam_documents=4), path)
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", "null", '"exam"'])
+def test_a_file_that_is_no_exam_file_is_refused(tmp_path, text):
+    path = tmp_path / "exam.json"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="not an exam file"):
+        contracts.with_exam(dataclasses.replace(WEEKLY, exam_documents=4), path)
+
+
+def test_each_week_draws_an_exam_and_a_confirmation_from_originals_of_its_country(tmp_path):
     pool = benchmark.load_pool([make_week_pool(tmp_path)])
     exam, confirm = weekly.draw(SMALL, pool, 1, 2971)
     assert [weekly.tier_of(d.entry) for d in exam] == [1, 1, 2, 2] == [weekly.tier_of(d.entry) for d in confirm]
     assert not {d.id for d in exam} & {d.id for d in confirm}
-    assert all(d.id.startswith("us-t") and not d.id.endswith("-scan") for d in exam + confirm)
+    assert all(weekly.capture_of(d.entry) == "original" and d.id.startswith("zz-t") for d in exam + confirm)
     again = weekly.draw(SMALL, list(reversed(pool)), 1, 2971)
     assert [[d.id for d in part] for part in again] == [[d.id for d in exam], [d.id for d in confirm]]
     assert len({tuple(d.id for d in weekly.draw(SMALL, pool, 1, week)[0]) for week in range(2971, 2991)}) > 1
@@ -263,6 +349,69 @@ def test_each_week_draws_an_exam_and_a_confirmation_from_us_originals(tmp_path):
         weekly.check_documents(SMALL, exam[:3])
     with pytest.raises(ValueError, match="too few"):
         weekly.draw(dataclasses.replace(SMALL, documents_per_tier=3), pool, 1, 2971)
+
+
+def invoice(key: str, tier: int, *kinds: str) -> list:
+    """One invoice's documents in a pool, each "original", "scan" or "photo"."""
+    return [benchmark.Document({"document_id": key if kind == "original" else f"{key}-{kind}", "country": "ZZ",
+                                "difficulty": f"tier{tier:02d}", "parent_document_id": None if kind == "original"
+                                else key, "augmentation": [] if kind == "original" else ["print", f"{kind}:x"]},
+                               {}, [], [], root=key) for kind in kinds]
+
+
+def test_originals_scans_and_photos_are_told_apart_by_parent_and_steps():
+    assert weekly.capture_of({"parent_document_id": None, "augmentation": []}) == "original"
+    assert weekly.capture_of({"parent_document_id": "a", "augmentation": ["print", "scan:fax-fine", "bilevel"]}) == "scan"
+    assert weekly.capture_of({"parent_document_id": "a", "augmentation": ["scan:300dpi", "photo:handheld"]}) == "photo"
+    assert weekly.capture_of({"parent_document_id": "a", "augmentation": ["rotate:3", "jpeg:40"]}) is None
+    assert weekly.capture_of({"parent_document_id": None, "augmentation": ["scan:300dpi"]}) is None  # names no original
+    assert weekly.capture_of({"parent_document_id": None, "augmentation": ["template:x"]}) is None
+
+
+def test_a_week_draws_as_many_scans_and_photos_as_its_contract_says_and_one_document_per_invoice(tmp_path):
+    pool = benchmark.load_pool([make_week_pool(tmp_path, captured=4)])
+    exam, confirm = weekly.draw(CAPTURED, pool, 1, 2971)
+    for part in (exam, confirm):
+        assert [weekly.tier_of(d.entry) for d in part] == [1, 1, 2, 2]
+        assert sorted((weekly.tier_of(d.entry), weekly.capture_of(d.entry)) for d in part if
+                      weekly.capture_of(d.entry) == "original") == [(1, "original")]
+    assert len({weekly.invoice_of(d) for d in exam + confirm}) == 8
+    weekly.check_week(CAPTURED, exam, confirm)
+    again = weekly.draw(CAPTURED, list(reversed(pool)), 1, 2971)
+    assert [[d.id for d in part] for part in again] == [[d.id for d in exam], [d.id for d in confirm]]
+    seen = {d.id for week in range(2971, 3011) for part in weekly.draw(CAPTURED, pool, 1, week) for d in part}
+    assert {weekly.capture_of(d.entry) for d in pool if d.id in seen} == {"original", "scan", "photo"}
+    assert not any(name.startswith("de-") or name.endswith("-copy") or "easy" in name for name in seen)
+    with pytest.raises(ValueError, match="not an exam"):   # originals only
+        weekly.check_documents(CAPTURED, weekly.draw(SMALL, pool, 1, 2971)[0])
+    with pytest.raises(ValueError, match="not an exam"):   # the scans and photos the contract counts, in other tiers
+        weekly.check_documents(dataclasses.replace(CAPTURED, exam_captures=[2, 1]), exam)
+    with pytest.raises(ValueError, match="share an invoice"):
+        weekly.check_week(CAPTURED, exam, exam)
+    altered = next(d for d in pool if d.id == "zz-t01-1-copy")
+    with pytest.raises(ValueError, match="not an exam"):   # an altered copy in place of the original
+        weekly.check_documents(CAPTURED, [altered if weekly.capture_of(d.entry) == "original" else d for d in exam])
+
+
+def test_an_invoice_with_both_an_original_and_a_capture_serves_whichever_its_tier_is_short_of():
+    tier2 = [d for i in range(4) for d in invoice(f"t2-{i}", 2, "photo")]
+    for tier1 in ([d for i in range(4) for d in invoice(f"t1-{i}", 1, "original", "scan", "photo")],
+                  invoice("a", 1, "scan") + invoice("b", 1, "photo")      # just enough: c and d are the originals
+                  + invoice("c", 1, "original", "scan") + invoice("d", 1, "original", "photo")):
+        for week in range(2971, 3011):
+            exam, confirm = weekly.draw(CAPTURED, tier1 + tier2, 1, week)
+            weekly.check_week(CAPTURED, exam, confirm)
+    with pytest.raises(ValueError, match="not an exam"):        # an original and its own scan
+        weekly.check_documents(CAPTURED, invoice("x", 1, "original", "scan") + tier2[:2])
+    one_original = invoice("a", 1, "scan") + invoice("b", 1, "scan") + invoice("c", 1, "original", "photo")
+    with pytest.raises(ValueError, match="difficulty 1 needs 2 scans or photos and 2 originals, each of another invoice, "
+                                         "and has 3 invoices with a scan or photo and 1 with an original, 3 in all"):
+        weekly.draw(CAPTURED, one_original + tier2, 1, 2971)
+    # An invoice with documents in two tiers is drawn in the lower only: its tier-2 photo is not one of tier 2's.
+    spread = invoice("a", 1, "scan") + invoice("b", 1, "scan") + invoice("c", 1, "original") + invoice("d", 1, "original")
+    assert weekly.draw(CAPTURED, spread + tier2, 1, 2971)
+    with pytest.raises(ValueError, match="difficulty 2 needs 4 scans or photos and 0 originals"):
+        weekly.draw(CAPTURED, spread + invoice("d", 2, "photo") + tier2[1:], 1, 2971)
 
 
 # --- the rules that settle a week ---------------------------------------------------------------------------------
@@ -286,9 +435,10 @@ def test_a_pack_answering_as_an_earlier_one_wherever_they_could_differ_copies_it
 
 def test_shares_go_to_hotkeys_beating_the_base_model_by_more_than_the_margin():
     scores = {"alice": 0.80, "bob": 0.60, "carol": 0.51, "dave": 0.40}
-    assert weekly.shares(SMALL, scores, 0.50) == pytest.approx({"alice": 0.80 / 1.40, "bob": 0.60 / 1.40})
-    gain = dataclasses.replace(SMALL, pay="gain")
-    assert weekly.shares(gain, scores, 0.50) == pytest.approx({"alice": 0.30 / 0.40, "bob": 0.10 / 0.40})
+    score = dataclasses.replace(SMALL, pay="score")
+    assert weekly.shares(score, scores, 0.50) == pytest.approx({"alice": 0.80 / 1.40, "bob": 0.60 / 1.40})
+    assert SMALL.pay == "gain"                                      # the shipped contract pays by gain
+    assert weekly.shares(SMALL, scores, 0.50) == pytest.approx({"alice": 0.30 / 0.40, "bob": 0.10 / 0.40})
     eighth = dataclasses.replace(SMALL, margin=0.125)
     assert weekly.shares(eighth, {"alice": 0.625}, 0.5) == {}    # beating it by exactly the margin is not enough
     assert weekly.shares(SMALL, {}, 0.5) == {}
@@ -389,8 +539,8 @@ def test_packs_are_scored_as_they_come_and_the_week_settles_on_the_confirmation(
     drawn = weekly.draw(SMALL, w.pool, 1, 2971, FakeChain(w.chain).block_hash(0))  # block 0 starts the week
     assert [[d.id for d in part] for part in drawn] == [record["exam"], record["confirm"]]
     assert [d for _, d in calls] == record["exam"] + record["confirm"] + record["exam"] + record["confirm"]
-    assert now.last["kind"] == "exam" and now.last["miner"] == "alice" and now.last["tiers"] == [1, 1, 2, 2]
-    assert now.last["base_scores_micro"] and now.last["average_micro"] == now.last["score_micro"]
+    assert now.last["kind"] == "exam" and now.last["miner"] == "alice" and now.last["score_micro"] is not None
+    assert set(now.last) == status.RESULT | set(status.PACK)    # its final score only: no document's, no base model's
     assert (now.last["committed_block"], now.last["event"]) == (100, 0)   # the pack, by its receipt
     pay(w, "alice", "alice/a2", make_adapter(w.tmp / "a2", fill=2), 300)   # better: confirmed too
     pay(w, "alice", "alice/a3", make_adapter(w.tmp / "a3", fill=3), 310)   # not her best: not confirmed
@@ -408,6 +558,25 @@ def test_packs_are_scored_as_they_come_and_the_week_settles_on_the_confirmation(
     assert state.settled_round == 2971 and now.settled_round == 2971
     assert FakeChain(w.chain).data["weights"] == {"1": 1.0}
     assert not list((w.tmp / "work").iterdir())               # downloads are deleted once scored
+
+
+def test_a_validator_updated_during_a_week_draws_it_again_and_scores_it_again(world, now):
+    w, calls = world, []
+    w.pool = benchmark.load_pool([make_week_pool(w.tmp / "captured", captured=4)])
+    eng, state = engine(w.pool, by_fill({1: 1, 2: 0}), calls), validator.State(w.tmp / "state.json")
+    pay(w, "alice", "alice/a1", make_adapter(w.tmp / "a1", fill=1), 100)
+    step(w, 200, eng, state)                                   # under a contract that draws originals only
+    before = [state.weeks["2971"]["exam"], state.weeks["2971"]["confirm"]]
+    pay(w, "bob", "bob/b1", make_adapter(w.tmp / "b1", fill=2), 300)
+    calls.clear()
+    step(w, 400, eng, state, contract=CAPTURED)                # updated to one that draws scans and photos too
+    record = state.weeks["2971"]
+    drawn = weekly.draw(CAPTURED, w.pool, 1, 2971, FakeChain(w.chain).block_hash(0))
+    assert [[d.id for d in part] for part in drawn] == [record["exam"], record["confirm"]] != before
+    assert all(pack["status"] == "scored" for pack in packs(state).values()) and record["base"] is not None
+    assert sorted(d for fill, d in calls if fill == 1) == sorted(record["exam"] + record["confirm"])  # alice's again
+    with pytest.raises(ValueError, match="not an exam"):        # with no way to draw it again, a week is refused
+        validator.week_documents(SMALL, 1, record, {d.id: d for d in w.pool})
 
 
 def test_a_week_waits_for_the_packs_it_queued(world, now):
@@ -615,7 +784,8 @@ def test_a_near_copy_of_another_hotkeys_package_is_refused_before_it_runs(world,
 
 def test_the_miner_pays_for_each_submission_and_never_for_one_past_the_days_limit(world, capsys):
     w = world
-    common = ["--wallet.hotkey", "alice", "--fake-chain", str(w.chain), "--local-hub", str(w.hub.root)]
+    common = ["--wallet.hotkey", "alice", "--fake-chain", str(w.chain), "--local-hub", str(w.hub.root),
+              "--contract", contract_file(w.tmp, first_week=2971)]
     at(w, 100)
     for i in range(3):
         assert miner.main(["submit", str(make_adapter(w.tmp / f"m{i}", fill=40 + i)), "--repo", f"alice/m{i}",
@@ -677,7 +847,8 @@ def test_submit_pays_nothing_while_the_node_keeps_refusing_and_retries_nothing_e
     monkeypatch.setattr(miner.chains, "FakeChain", busy)
     at(w, 100)
     submit = ["submit", str(make_adapter(w.tmp / "m", fill=7)), "--repo", "alice/m", "--wallet.hotkey", "alice",
-              "--fake-chain", str(w.chain), "--local-hub", str(w.hub.root)]
+              "--fake-chain", str(w.chain), "--local-hub", str(w.hub.root),
+              "--contract", contract_file(w.tmp, first_week=2971)]
     with pytest.raises(SystemExit, match="kept refusing requests from this address as too many"):
         miner.main(submit)
     assert waits == list(miner.PATIENCE)                              # every wait, then it gave up
@@ -708,10 +879,18 @@ def test_a_refusal_as_one_request_too_many_is_told_from_other_failures():
 
 def test_the_validator_runs_the_weekly_contract_from_the_command_line(world, capsys):
     w = world
-    manifest = make_week_pool(w.tmp / "full", tiers=range(1, 11))   # the shipped contract's ten tiers
+    manifest = make_week_pool(w.tmp / "full", tiers=range(1, 11), per_tier=8, captured=4)
+    exam = w.tmp / "exam.json"   # a test exam of the shipped contract's 40 documents
+    exam.write_text(json.dumps({**EXAM, "exam_tiers": list(range(1, 11)), "documents_per_tier": 4,
+                                "exam_captures": [1] * 10}), encoding="utf-8")
     pay(w, "alice", "alice/a", make_adapter(w.tmp / "a", fill=1), 100)
-    args = ["--netuid", "1", "--benchmark", str(manifest), "--fake-chain", str(w.chain), "--local-hub",
-            str(w.hub.root), "--echo-engine", "--once", "--state-dir", str(w.tmp / "state")]
+    closed = ["--netuid", "1", "--benchmark", str(manifest), "--fake-chain", str(w.chain), "--local-hub",
+              str(w.hub.root), "--echo-engine", "--once", "--exam-file", str(exam)]
+    at(w, WEEK_BLOCKS + 10)
+    assert validator.main([*closed, "--state-dir", str(w.tmp / "closed")]) == 0   # the shipped contract: closed
+    assert FakeChain(w.chain).data["weights"] == {}
+    assert json.loads((w.tmp / "closed" / "state.json").read_text())["weeks"] == {}
+    args = [*closed, "--contract", contract_file(w.tmp, first_week=2971), "--state-dir", str(w.tmp / "state")]
     at(w, 200)
     assert validator.main(args) == 0
     assert FakeChain(w.chain).data["weights"] == {}
@@ -719,13 +898,151 @@ def test_the_validator_runs_the_weekly_contract_from_the_command_line(world, cap
     assert validator.main(args) == 0
     assert FakeChain(w.chain).data["weights"] == {"1": 1.0}
     with pytest.raises(SystemExit):   # the earlier contract on this state
-        validator.main([*args, "--contract", str(contracts.V1_PATH)])
+        validator.main([*closed[:-2], "--state-dir", str(w.tmp / "state"), "--contract", str(contracts.V1_PATH)])
+    assert "weekly-contract validator" in capsys.readouterr().err
+    with pytest.raises(SystemExit):   # a contract whose competition does not open week 2971, on a state that holds it
+        validator.main([*args[:-4], "--contract", contract_file(w.tmp, first_week=2972), *args[-2:]])
+    assert "does not open" in capsys.readouterr().err
     chain = FakeChain(w.chain)
     chain.data["keeps_from"] = 100   # a pruned node
     chain.save()
     with pytest.raises(SystemExit, match="archive node"):
         validator.main(args)
     capsys.readouterr()
-    with pytest.raises(SystemExit):   # a pool no week can be drawn from: two tiers of the contract's ten
+    with pytest.raises(SystemExit):   # a pool no week of the shipped contract can be drawn from
         validator.main([*args[:3], str(w.manifest), *args[4:-1], str(w.tmp / "other")])
     assert "too few" in capsys.readouterr().err
+
+
+def test_no_week_is_drawn_without_the_owners_exam_file(world, capsys):
+    w = world
+    opened = contract_file(w.tmp, first_week=2971, exam_documents=4)
+    common = ["--netuid", "1", "--benchmark", str(w.manifest), "--fake-chain", str(w.chain), "--echo-engine",
+              "--once", "--state-dir", str(w.tmp / "state"), "--contract", opened]
+    good, other = w.tmp / "exam.json", w.tmp / "other.json"
+    good.write_text(json.dumps(EXAM), encoding="utf-8")
+    other.write_text(json.dumps({**EXAM, "exam_tiers": [1], "documents_per_tier": 4, "exam_captures": [0],
+                                 "contract": "contract-v1.4"}), encoding="utf-8")
+    for given, said in (([], "--exam-file is required"), (["--exam-file", str(w.tmp / "none.json")], "cannot be used"),
+                        (["--exam-file", str(other)], "cannot be used")):
+        with pytest.raises(SystemExit):
+            validator.main([*common, *given])
+        assert said in capsys.readouterr().err
+    assert not (w.tmp / "state").exists()                                  # refused before anything started
+    with pytest.raises(SystemExit):
+        validator.main([*common, "--exam-file", str(good), "--contract", str(contracts.V1_PATH)])
+    assert "--exam-file is for the weekly contract" in capsys.readouterr().err
+    assert validator.main([*common, "--exam-file", str(good)]) == 0
+    evaluate = ["evaluate", str(make_adapter(w.tmp / "a")), "--benchmark", str(w.manifest), "--model-dir",
+                str(w.tmp), "--contract", opened]
+    for given, said in (([], "evaluate needs --exam-file"), (["--exam-file", str(other)], "cannot be used")):
+        with pytest.raises(SystemExit):                                  # nor does the owner's evaluate run without it
+            miner.main([*evaluate, *given])
+        assert said in capsys.readouterr().err
+
+
+# --- the opening, the contract's version and its subnet -----------------------------------------------------------
+
+def test_the_competition_is_open_from_the_contracts_first_week_only():
+    assert not any(weekly.is_open(WEEKLY, week) for week in (0, 2971, 10**6)) and weekly.opens(WEEKLY) is None
+    opening = dataclasses.replace(WEEKLY, first_week=2972)
+    assert [weekly.is_open(opening, week) for week in (2971, 2972, 2973)] == [False, True, True]
+    assert weekly.opens(opening) == FIRST + 7 * 86400 and weekly.week_of(opening, weekly.opens(opening)) == 2972
+
+
+def test_the_miner_pays_nothing_while_the_competition_is_closed_or_before_its_first_week(world, capsys):
+    w = world
+    common = ["--wallet.hotkey", "alice", "--fake-chain", str(w.chain), "--local-hub", str(w.hub.root)]
+    opening = contract_file(w.tmp, first_week=2972)
+    at(w, 100)                                                       # week 2971
+    submit = ["submit", str(make_adapter(w.tmp / "m", fill=5)), "--repo", "alice/m", *common]
+    for contract, refusal in ((str(contracts.DEFAULT_PATH), "the competition is closed"),     # the shipped one
+                              (opening, "opens 2026-12-22 00:00 UTC, with week 2972")):
+        for skip in ([], ["--no-daily-check"]):
+            with pytest.raises(SystemExit, match=refusal):
+                miner.main([*submit, "--contract", contract, *skip])
+    revision = w.hub.upload(make_adapter(w.tmp / "u", fill=6), "alice/u")   # uploaded before: commit pays nothing
+    with pytest.raises(SystemExit, match="opens 2026-12-22"):
+        miner.main(["commit", str(w.tmp / "u"), "--repo", "alice/u", "--revision", revision, "--contract", opening,
+                    *common])
+    assert not FakeChain(w.chain).data.get("paid") and not (w.hub.root / "alice" / "m").exists()
+    capsys.readouterr()
+    assert miner.main(["status", "--no-daily-check", *common]) == 0
+    assert miner.main(["status", "--no-daily-check", "--contract", opening, *common]) == 0
+    out = capsys.readouterr().out
+    assert "the competition is closed" in out and "the competition opens 2026-12-22 00:00 UTC, with week 2972" in out
+    at(w, WEEK_BLOCKS)                                               # week 2972 begins
+    assert miner.main([*submit, "--contract", opening]) == 0
+    assert [r["tao"] for r in FakeChain(w.chain).data["paid"]] == [FEE]
+
+
+def test_no_receipt_is_read_and_no_week_settles_while_the_competition_is_closed(world, now):
+    w = world
+    closed = dataclasses.replace(SMALL, first_week=None)
+    eng, state = engine(w.pool, by_fill({1: 1})), validator.State(w.tmp / "state.json")
+    pay(w, "alice", "alice/a", make_adapter(w.tmp / "a", fill=1), 100)   # paid by a miner that skipped the check
+    for block in (200, WEEK_BLOCKS + 10, 3 * WEEK_BLOCKS):
+        assert step(w, block, eng, state, closed) == {}
+    assert state.weeks == {} and state.receipts_upto is None and state.settled_round is None
+    assert FakeChain(w.chain).data["weights"] == {} and now.last is None
+
+
+def test_receipts_before_the_first_week_are_ignored_and_it_is_the_first_week_settled(world, now):
+    w = world
+    opening = dataclasses.replace(SMALL, first_week=2972)
+    eng = engine(w.pool, by_fill({1: 1, 2: 0}))
+    state = validator.State(w.tmp / "state.json")
+    pay(w, "alice", "alice/a", make_adapter(w.tmp / "a", fill=2), 100)   # in week 2971, before the first week
+    assert step(w, 200, eng, state, opening) == {}
+    assert state.weeks == {} and state.receipts_upto is None           # nothing is read before it opens
+    pay(w, "bob", "bob/b", make_adapter(w.tmp / "b", fill=1), WEEK_BLOCKS + 100)   # in the first week
+    step(w, WEEK_BLOCKS + 200, eng, state, opening)
+    assert list(state.weeks) == ["2972"] and list(packs(state, 2972)) == [f"{WEEK_BLOCKS + 100}-0"]
+    assert state.receipts_upto >= WEEK_BLOCKS + 100
+    assert step(w, 2 * WEEK_BLOCKS + 10, eng, state, opening) == {2: 1.0}
+    assert state.settled_round == 2972 and state.weeks["2972"]["settled"]["shares"] == {"bob": 1.0}
+    earlier = validator.State(w.tmp / "earlier.json")   # a state that reads from before the first week: an old one
+    earlier.receipts_upto = 0
+    step(w, WEEK_BLOCKS + 200, eng, earlier, opening)
+    assert list(earlier.weeks) == ["2972"] and list(packs(earlier, 2972)) == [f"{WEEK_BLOCKS + 100}-0"]
+    assert earlier.receipts_upto >= WEEK_BLOCKS + 100                  # alice's receipt was read, and ignored
+
+
+def test_a_contract_of_another_version_is_refused_cleanly(world, capsys):
+    w = world
+    for version in ("contract-v1.2", "contract-v1.4", "weekly"):
+        path = w.tmp / f"{version}.json"
+        path.write_text(json.dumps({**dataclasses.asdict(WEEKLY), "version": version}), encoding="utf-8")
+        with pytest.raises(ValueError, match=f"is {version}, and this release of the code runs contract-v1.3"):
+            contracts.load(path)
+        with pytest.raises(SystemExit):
+            miner.main(["status", "--contract", str(path), "--fake-chain", str(w.chain)])
+        assert "the contract cannot be used" in capsys.readouterr().err
+        with pytest.raises(SystemExit):
+            validator.main(["--contract", str(path), "--benchmark", str(w.manifest), "--fake-chain", str(w.chain),
+                            "--echo-engine", "--once", "--state-dir", str(w.tmp / "state")])
+        assert "the contract cannot be used" in capsys.readouterr().err
+    (w.tmp / "none.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a contract file"):
+        contracts.load(w.tmp / "none.json")
+
+
+def test_a_subnet_id_or_a_network_alone_never_leaves_the_contracts_subnet(world, monkeypatch, capsys):
+    assert contracts.subnet(WEEKLY, None, None) == ("test", 661) == contracts.subnet(WEEKLY, 661, None)
+    assert contracts.subnet(WEEKLY, None, "test") == ("test", 661) and contracts.subnet(WEEKLY, 5, "finney") == ("finney", 5)
+    earlier = contracts.load(contracts.V1_PATH)                       # names no subnet, on finney
+    for contract, netuid, network in ((WEEKLY, 5, None), (WEEKLY, None, "finney"), (earlier, 661, None),
+                                      (earlier, None, None), (earlier, None, "test")):
+        with pytest.raises(ValueError, match="needs|are needed"):
+            contracts.subnet(contract, netuid, network)
+    assert contracts.subnet(earlier, 661, "test") == ("test", 661)
+    monkeypatch.setattr(miner.chains, "BittensorChain", lambda *a, **k: pytest.fail("a chain was opened"))
+    monkeypatch.setattr(validator.chains, "BittensorChain", lambda *a, **k: pytest.fail("a chain was opened"))
+    for given in (["--netuid", "661", "--contract", str(contracts.V1_PATH)], ["--network", "finney"]):
+        with pytest.raises(SystemExit):
+            miner.main(["status", *given])
+        with pytest.raises(SystemExit):
+            validator.main([*given, "--benchmark", str(world.manifest), "--echo-engine", "--dry-run", "--once",
+                            "--state-dir", str(world.tmp / "state")])
+        err = capsys.readouterr().err
+        assert err.count("as well") == 2 and "a chain was opened" not in err

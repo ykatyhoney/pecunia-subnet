@@ -28,7 +28,7 @@ class Document:
     entry: dict         # manifest-v1 entry
     gt: dict            # invoice-v1 ground truth, amounts as Decimal
     pages: list[Path]   # page images in page order
-    ocr: list[Path]     # PaddleOCR-VL output per page, same order; empty if the pool was not preprocessed
+    ocr: list[Path]     # OCR output per page, same order; empty if the pool has none
     root: str = ""      # the original it descends from; empty: work it out from the documents at hand
 
     @property

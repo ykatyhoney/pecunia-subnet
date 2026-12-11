@@ -114,15 +114,13 @@ class Chain(Protocol):
     def can_set_weights(self) -> bool: ...
     def set_weights(self, weights: dict[int, float]) -> None: ...
     def sign_status(self, body: dict) -> str: ...               # the hotkey's signature of a status heartbeat
-    # contract-v2: rounds follow the chain's clock, and a round's entries are read as they stood at its deadline.
+    # The chain's clock: weeks follow the blocks' timestamps.
     def time(self) -> int: ...                                  # unix seconds of the latest block
     def timestamp(self, block: int) -> int: ...                 # unix seconds of that block
     def block_at(self, timestamp: int) -> int: ...              # the last block at or before that time
     def finalized(self) -> int: ...                             # the newest finalized block
     def block_hash(self, block: int) -> str: ...                # that block's hash, 0x and hex
-    def neurons_at(self, block: int) -> list[Neuron]: ...
-    def commitments_at(self, block: int) -> list[Commitment]: ...
-    # contract-v1.2: submissions are paid commitments on a channel, read from their receipts.
+    # The weekly contract: submissions are paid commitments on a channel, read from their receipts.
     def paid_commitments(self, start: int, end: int, channel: int) -> list[PaidCommitment]: ...  # blocks start..end
     def channel_commitment(self, hotkey: str, channel: int) -> Commitment | None: ...  # as it stands now
     def commit_paid(self, data: str, channel: int, max_burn: int) -> None: ...  # signed and paid by the coldkey
@@ -132,7 +130,6 @@ class BittensorChain:
     """One subnet on a Bittensor network, reached through `endpoint` (a ws:// node) if given, else through the
     network's default endpoint. The SDK runs on Linux and macOS only (no Windows build)."""
 
-    _past: tuple = (None, None)  # (block, metagraph) of the last metagraph_at() read
 
     def __init__(self, network: str, netuid: int, wallet_name: str | None, wallet_hotkey: str | None,
                  wallet_path: str | None, endpoint: str | None = None, hotkey_address: str | None = None):
@@ -239,24 +236,6 @@ class BittensorChain:
             raise RuntimeError(f"{self.network} has no block {block} yet")
         return str(info.hash)
 
-    def metagraph_at(self, block: int):
-        """The subnet as it stood at a past block. The node must still hold that block's state: a round's
-        deadline is minutes old when it is read, and an archive node holds everything."""
-        if self._past[0] != block:
-            metagraph = self._call(lambda client: client.subnets.metagraph(self.netuid, block))
-            if metagraph is None:
-                raise RuntimeError(f"subnet {self.netuid} did not exist on {self.network} at block {block}")
-            self._past = (block, metagraph)
-        return self._past[1]
-
-    def neurons_at(self, block: int) -> list[Neuron]:
-        return [Neuron(n.uid, n.hotkey, float(n.total_stake.amount), bool(n.validator_permit), n.block_at_registration)
-                for n in self.metagraph_at(block).neurons]
-
-    def commitments_at(self, block: int) -> list[Commitment]:
-        return [Commitment(n.hotkey, n.commitment.data, n.commitment.block)
-                for n in self.metagraph_at(block).neurons if n.commitment is not None]
-
     def _signing(self) -> None:
         if self.wallet is None:
             raise RuntimeError("this chain is read-only: commitments and weights go through the signer")
@@ -349,12 +328,10 @@ class FakeChain:
     """A chain kept in a JSON file: {"block", "neurons", "commitments", "owner_uid", "weights", "weights_block"}, and
     optionally "owner_coldkey_uids": the other uids whose hotkeys belong to the owner's coldkey.
 
-    For contract-v2 it also keeps a clock and a past: block b has the timestamp "genesis" + b x "block_seconds"
-    (0 and 12 unless the file says otherwise), and "history" lists every commitment made through commit(), so
-    commitments_at() can answer for an earlier block. Neurons have no history: neurons_at() returns those
-    registered by that block that are still there.
+    It also keeps a clock: block b has the timestamp "genesis" + b x "block_seconds" (0 and 12 unless the file
+    says otherwise).
 
-    For contract-v1.2, "paid" lists the receipts of channel commitments ({"block", "event", "seq", "hotkey",
+    For the weekly contract, "paid" lists the receipts of channel commitments ({"block", "event", "seq", "hotkey",
     "coldkey", "tao", "data", "channel"}), "channels" holds each channel's commitments as they stand, "prices"
     each channel's price in rao (none: the channel asks for no payment) and "coldkeys" the coldkey of a hotkey
     (by default "<hotkey>-coldkey"). Blocks are final FINALITY_BLOCKS behind the newest, and with "keeps_from"
@@ -392,7 +369,6 @@ class FakeChain:
 
     def commit(self, data: str) -> None:
         self.data["commitments"][self.hotkey] = {"data": data, "block": self.block()}
-        self.data.setdefault("history", []).append({"hotkey": self.hotkey, "data": data, "block": self.block()})
         self.save()
 
     def timestamp(self, block: int) -> int:
@@ -413,18 +389,6 @@ class FakeChain:
             raise RuntimeError(f"there is no block {block} yet")
         return "0x" + hashlib.sha256(f"{self.data.get('genesis', 0)}:{block}".encode()).hexdigest()
 
-    def neurons_at(self, block: int) -> list[Neuron]:
-        return [n for n in self.neurons() if n.registered_block <= block]
-
-    def commitments_at(self, block: int) -> list[Commitment]:
-        latest: dict = {}
-        for item in self.data.get("history", []):
-            if item["block"] <= block:
-                latest[item["hotkey"]] = Commitment(item["hotkey"], item["data"], item["block"])
-        for hotkey, c in self.data["commitments"].items():  # written straight into the file, without commit()
-            if c["block"] <= block and (hotkey not in latest or latest[hotkey].block <= c["block"]):
-                latest[hotkey] = Commitment(hotkey, c["data"], c["block"])
-        return list(latest.values())
 
     def paid_commitments(self, start: int, end: int, channel: int) -> list[PaidCommitment]:
         if start < self.data.get("keeps_from", 0):
@@ -475,9 +439,9 @@ class ChainMismatch(RuntimeError):
 class CheckedChain:
     """A chain whose reads of the past are confirmed by a second node before they are used.
 
-    What a contract-v2 round is built on comes from those reads: the block at the deadline, the commitments and
-    stakes as they stood then, and the report hashes at the report time. A node that lies about them could move
-    the deadline, add or drop entries, or hide reports. Reads of the present (the latest block, the current
+    What a week is built on comes from those reads: the block it starts at, that block's hash, which seeds the
+    week's draw, and the receipts of paid submissions. A node that lies about them could move the week, pick its
+    documents, or add, drop or reorder submissions. Reads of the present (the latest block, the current
     commitments) and every write go to `primary` alone; the second node may lag behind, and a pass in which it
     cannot confirm a read fails and is tried again."""
 
@@ -505,16 +469,6 @@ class CheckedChain:
             raise ChainMismatch(f"the two chain nodes disagree about the last block before {timestamp}")
         return block
 
-    def neurons_at(self, block: int) -> list[Neuron]:
-        mine, theirs = self.primary.neurons_at(block), self.second.neurons_at(block)
-        return self._same(f"the subnet's neurons at block {block}", sorted(mine, key=lambda n: n.uid),
-                          sorted(theirs, key=lambda n: n.uid))
-
-    def commitments_at(self, block: int) -> list[Commitment]:
-        mine, theirs = self.primary.commitments_at(block), self.second.commitments_at(block)
-        return self._same(f"the commitments at block {block}", sorted(mine, key=lambda c: c.hotkey),
-                          sorted(theirs, key=lambda c: c.hotkey))
-
     def finalized(self) -> int:
         """The newest block both nodes hold final."""
         return min(self.primary.finalized(), self.second.finalized())
@@ -524,7 +478,7 @@ class CheckedChain:
         return self._same(f"the hash of block {block}", self.primary.block_hash(block), self.second.block_hash(block))
 
     def paid_commitments(self, start: int, end: int, channel: int) -> list[PaidCommitment]:
-        """contract-v1.2's submissions: a node that lies about receipts could add, drop or reorder them."""
+        """The weekly contract's submissions: a node that lies about receipts could add, drop or reorder them."""
         if self.second.block() < end:
             raise ChainMismatch(f"the second chain node has not reached block {end} yet; trying again later")
         mine, theirs = (node.paid_commitments(start, end, channel) for node in (self.primary, self.second))
