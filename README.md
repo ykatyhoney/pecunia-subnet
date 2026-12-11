@@ -2,7 +2,7 @@
 
 Bittensor subnet where miners train LoRA adapters that turn invoices into accounting-ready JSON, and validators score those adapters on a hidden benchmark and set weights.
 
-Miners do not run servers. A paid commitment on chain points at an adapter on Hugging Face. Every week, validators download each adapter submitted, run it on invoices the miner never sees, and share the week's pay among the hotkeys whose best adapter beats the base model. Copies of someone else's weights earn nothing.
+Miners do not run servers. A paid commitment on chain points at an adapter on Hugging Face. Every week, validators download each adapter submitted, run it on invoices the miner never sees, and share the model pay among the hotkeys whose best adapter beats the base model. Copies of someone else's weights earn nothing.
 
 ```text
 miner:     train adapter ─► check ─► upload (private HF repo) ─► pay for <repo>@<revision>:<hash> on chain ─► make repo public
@@ -18,6 +18,7 @@ The contract shipped with this repo is [contract.json](contract.json) (`contract
 | --- | --- |
 | Network | Bittensor **testnet**, **netuid 661**. `contract.json` names both (`network`, `netuid`), so `miner.py` and `validator.py` need neither flag. To use another subnet pass `--network` and `--netuid` together |
 | Contract | `contract-v1.3` ([contract.json](contract.json)), the weekly competition ([docs/weekly.md](docs/weekly.md)). **Closed:** it sets no first week (`first_week` is `null`), so `submit` refuses to pay and validators read no submission. The competition opens in the week a later contract sets. `contract-v1.1` ([contract-v1.1.json](contract-v1.1.json)) is the earlier contract |
+| Emission | On mainnet, 80% of the miner emission will go to approved data providers and 20% to model miners. If only one of the two groups has anyone to pay, that group will get all of it. The owner's validator will set the weights. |
 | Validators | The subnet owner's validator only, for now |
 | Benchmark | The hidden benchmark belongs to the subnet owner and is not published. Miners need nothing private to train, `check`, `submit` and `status`; only `evaluate` and the validator need the owner's files |
 
@@ -67,7 +68,7 @@ python neurons/miner.py status --wallet.name miner --wallet.hotkey default
 
 - Use a new Hugging Face repo for every upload. Put the write token in `HF_TOKEN`.
 - `submit` checks that the competition is open and that the hotkey has a submission of the UTC day left, uploads to a private repo, pays for the commitment on chain, then makes the repo public. A submission that stays unreadable for `max_retry_blocks` scores nothing.
-- **What pays:** the competition opens in the week `first_week` names; until a contract sets it, `submit` takes no payment and nothing is scored. A week runs from Tuesday 00:00 UTC to the next. Each submission is scored on the week's hidden exam, and each hotkey's best on the week's confirmation documents, whose scores nobody sees before the week settles. The hotkeys whose best beats the base model there by more than `margin` share the week's pay by how far they beat it (`pay`: gain): those shares are the weights from the settle (due Tuesday 12:00 UTC; a long queue can hold it back up to 12 hours) until the next week settles. If no entry beats the base model by more than `margin`, the last paid weights stay in force. Copies of someone else's weights, even altered ones, are not paid. Full rules: [docs/weekly.md](docs/weekly.md).
+- **What pays:** the competition opens in the week `first_week` names; until a contract sets it, `submit` takes no payment and nothing is scored. A week runs from Tuesday 00:00 UTC to the next. Each submission is scored on the week's hidden exam, and each hotkey's best on the week's confirmation documents, whose scores nobody sees before the week settles. The hotkeys whose best beats the base model there by more than `margin` share the model pay by how far they beat it (`pay`: gain): those shares set the model miners' weights from the settle (due Tuesday 12:00 UTC; a long queue can hold it back up to 12 hours) until the next week settles. If no entry beats the base model by more than `margin`, the last paid shares stay in force. Copies of someone else's weights, even altered ones, are not paid. Full rules: [docs/weekly.md](docs/weekly.md).
 - **A daily limit** (`submissions_per_day`). A submission over it is refused, and no fee is refunded, whatever becomes of the submission.
 
 ## Validator

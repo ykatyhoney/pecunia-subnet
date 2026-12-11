@@ -1,6 +1,6 @@
 # The weekly competition (contract-v1.3)
 
-How the subnet runs under [contract.json](../contract.json) (`contract-v1.3`): a competition every week, from the week the contract sets as its first, entered by paid submissions. Each submission is a *pack*, scored on the week's hidden exam. Each hotkey's best pack of the week is checked on the week's confirmation documents, and the week's pay is shared out by how far those scores beat the base model's.
+How the subnet runs under [contract.json](../contract.json) (`contract-v1.3`): a competition every week, from the week the contract sets as its first, entered by paid submissions. Each submission is a *pack*, scored on the week's hidden exam. Each hotkey's best pack of the week is checked on the week's confirmation documents, and the model pay is shared out by how far those scores beat the base model's.
 
 The adapter package, the commitment text, the prompt and the decoding are those of [submission-contract.md](submission-contract.md) §1 to §4. What a document is scored on is in [scoring-specification.md](scoring-specification.md) (score-v1.1). The earlier contract stays in the repo as [contract-v1.1.json](../contract-v1.1.json). The contract file a miner or validator is started with decides which one runs.
 
@@ -81,8 +81,8 @@ Copies earn nothing.
 2. **Each hotkey's entry** is the confirmation score of its best pack: the first of its packs to reach its best exam score. If that pack was found, after it was scored, to copy another hotkey's package (the first two rules of §5), the best of the hotkey's other confirmed packs counts instead. If it answered as an earlier pack of another hotkey (the third rule), the hotkey has no entry that week.
 3. **The bar.** An entry is paid only if it beats the base model's confirmation score by more than `margin` (0.015).
 4. **The shares.** With `pay` set to `"gain"`, a paid hotkey's share is how far its entry beats the base model's confirmation score, divided by the sum of that gain over the paid entries. (`"score"` shares by the entries themselves instead.)
-5. **The weights** are the shares, from the settle until the next week settles. The validator sets them whenever the chain's rate limit allows, on the hotkeys still registered: the share of a hotkey that has left is spread over the others. No weight is ever set on the subnet owner's uids; what they would have earned is spread over the others in the same way.
-6. **A week nobody wins** (no entry clears the bar) keeps the weights of the last week that paid.
+5. **The weights.** The shares split the model miners' part of the validator's weights, from the settle until the next week settles. On mainnet that part will be 20% while a data provider is payable, and all of the weights while none is. The validator sets the weights whenever the chain's rate limit allows, on the hotkeys still registered: the share of a hotkey that has left is spread over the others. No weight is ever set on the subnet owner's uids; what they would have earned is spread over the others in the same way.
+6. **A week nobody wins** (no entry clears the bar) keeps the shares of the last week that paid.
 
 ## 7. Running a validator
 

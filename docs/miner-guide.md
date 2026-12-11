@@ -118,12 +118,13 @@ This prints the hotkey's latest paid commitment and how many blocks ago it was m
 
 These are contract-v1.3's. [weekly.md](weekly.md) has them in full.
 
+- **Emission split.** On mainnet, 80% of the miner emission will go to approved data providers and 20% to model miners. If only one of the two groups has anyone to pay, that group will get all of it. The owner's validator will set the weights. The rest of these rules decide how the model miners' 20% is shared.
 - **Nothing counts before the first week.** The competition opens in the week the contract sets in `first_week`; while that is `null` it is closed.
 - **Every paid commitment is a submission,** not only your latest: each competes in the week it was paid in.
 - **A daily limit.** At most `submissions_per_day` paid submissions per hotkey per UTC day, by the time of the block they were paid in. Later ones are refused without being read.
 - **Nothing is refunded.** What a submission paid stays paid, whatever becomes of it: over the daily limit, a copy, unreadable, broken, failed, or below the base model.
 - **Your best submission counts.** Each is scored on the week's exam. One that beats every submission your hotkey had scored that week is also scored on the week's confirmation documents, whose scores nobody is shown before the week settles. Your entry is your best submission's confirmation score.
-- **To earn,** your entry must beat the base model's confirmation score by more than `margin`. The hotkeys that do share the week's pay by how far their entries beat it (`pay`: gain). Their shares become the weights when the week settles and stay until the next week settles. If no entry beats the base model by more than `margin`, the weights of the last week that paid stay.
+- **To earn,** your entry must beat the base model's confirmation score by more than `margin`. The hotkeys that do share the model pay by how far their entries beat it (`pay`: gain). Their shares become the model miners' weights when the week settles and stay until the next week settles. If no entry beats the base model by more than `margin`, the shares of the last week that paid stay.
 - **The same package again changes nothing:** submitted again in the same week, it keeps its first scores, and pays again.
 - **Copies earn nothing.** A copy of weights another hotkey committed earlier is refused before it runs. So is an altered copy, once it is downloaded. Building on your own earlier packages is fine.
 - **Keep your repos public and intact** until the week has settled: a validator may need to read a submission again.
