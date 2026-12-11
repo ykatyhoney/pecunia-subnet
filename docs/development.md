@@ -23,7 +23,7 @@
 | [pecunia/evaluation.py](../pecunia/evaluation.py) | Prompt → engine → score for one adapter: `evaluate()` (contract-v1.1) and `score_week()` (contract-v1.3) |
 | [pecunia/scoring.py](../pecunia/scoring.py) | score-v1 and its per-document score-v1.1 |
 | [pecunia/weights.py](../pecunia/weights.py) | Records and weights by improvement (contract-v1.1) |
-| [pecunia/workspace.py](../pecunia/workspace.py) | Finds the pecunia-datasets checkout |
+| [pecunia/workspace.py](../pecunia/workspace.py) | Finds the private datasets folder (set by `PECUNIA_DATASETS`) |
 | [pecunia/signer.py](../pecunia/signer.py), [neurons/signer.py](../neurons/signer.py) | The signer that holds the hotkey, its client, and a chain that writes through it |
 | [pecunia/model_files.py](../pecunia/model_files.py) | Checks the local base model against the pinned revision's file list |
 | [requirements/](../requirements/) | Hash-pinned locks: `pip install --require-hashes -r requirements/validator.lock` |
@@ -45,10 +45,10 @@ The tests run the whole miner and validator against the stand-ins, so they need 
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest tests     # uses pecunia-datasets next to this repo or PECUNIA_DATASETS, else tests/standin
+python -m pytest tests     # uses the private datasets folder (set by PECUNIA_DATASETS), else tests/standin
 ```
 
-Without a real `pecunia-datasets` checkout the tests run against [tests/standin](../tests/standin/pecunia-datasets/README.md), which exists for the tests only. The pytest header names the one in use. A pass against the stand-in does not vouch for the real files.
+Without the real private datasets folder the tests run against [tests/standin](../tests/standin/pecunia-datasets/README.md), which exists for the tests only. The pytest header names the one in use. A pass against the stand-in does not vouch for the real files.
 
 | File | Covers |
 | --- | --- |

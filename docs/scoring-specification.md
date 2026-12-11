@@ -1,6 +1,6 @@
 # Scoring (score-v1 and score-v1.1)
 
-What validators score. The score is defined by the code, [pecunia/scoring.py](../pecunia/scoring.py), with its tests in [tests/test_scoring.py](../tests/test_scoring.py). The output format and the annotation rules are the prompt's: `SKELETON` and `SYSTEM` in [pecunia/prompt.py](../pecunia/prompt.py). The invoice-v1 schema file and the checks the scorer loads are in pecunia-datasets, which is private to the subnet owner.
+What validators score. The score is defined by the code, [pecunia/scoring.py](../pecunia/scoring.py), with its tests in [tests/test_scoring.py](../tests/test_scoring.py). The output format and the annotation rules are the prompt's: `SKELETON` and `SYSTEM` in [pecunia/prompt.py](../pecunia/prompt.py). The invoice-v1 schema file and the checks the scorer loads are in the private datasets folder (set by `PECUNIA_DATASETS`), which is private to the subnet owner.
 
 ## What is scored
 
@@ -21,8 +21,8 @@ contract-v1.1 scores a submission on the whole benchmark at once, and also count
 
 ## Versions
 
-Any change to the rules gets a new version, announced before the round or week that uses it. The scores also depend on the schema and checks from pecunia-datasets: validators record the hashes of those files as they loaded them (`contract_hashes()`), and start a round over when they change.
+Any change to the rules gets a new version, announced before the round or week that uses it. The scores also depend on the schema and checks from the private datasets folder: validators record the hashes of those files as they loaded them (`contract_hashes()`), and start a round over when they change.
 
 ## What is published
 
-A submission's final score, and nothing else: never a document's score, document counts, or anything else that reveals the hidden documents or what the hidden set is made of. `python -m pecunia.scoring` scores a folder of answers against a pool for the subnet owner's own analysis; it needs pecunia-datasets.
+A submission's final score, and nothing else: never a document's score, document counts, or anything else that reveals the hidden documents or what the hidden set is made of. `python -m pecunia.scoring` scores a folder of answers against a pool for the subnet owner's own analysis; it needs the private datasets folder.
