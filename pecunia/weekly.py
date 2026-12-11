@@ -9,7 +9,7 @@ round_offset_seconds 432,000 (unix time 0 was a Thursday). Each paid commitment 
 pack. A hotkey may submit submissions_per_day packs per UTC day, counted in chain order; later ones are refused,
 and what they paid is not refunded.
 
-Every pack is scored on the week's exam, which the validator draws from its pool as the contract's exam fields say
+Every pack is scored on the week's exam, which the validator draws from its pool as the subnet owner's exam file says
 (draw). A pack's score is the mean of its documents' scores. A hotkey's best pack of the week is
 also scored on the week's confirmation documents, as many again, made up the same way and of other invoices, whose
 scores nobody is shown before the week settles: picking the best of many tries favours a lucky one, and the

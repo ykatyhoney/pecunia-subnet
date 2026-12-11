@@ -92,7 +92,7 @@ Linux, NVIDIA GPU, compute capability 8.0 or newer. 40 GB is comfortable; 24 GB 
 
 ```bash
 python neurons/validator.py --wallet.name validator --wallet.hotkey default \
-    --benchmark /data/hidden/manifests/*.jsonl --exam-file <exam file> --model-dir /models/Qwen3-VL-8B-Instruct
+    --benchmark '/data/hidden/manifests/*.jsonl' --exam-file <exam file> --model-dir /models/Qwen3-VL-8B-Instruct
 ```
 
 The exam file comes from the subnet owner with the hidden pool. To try it without a GPU or touching weights, add `--dry-run --echo-engine` (validator guide, dry runs).

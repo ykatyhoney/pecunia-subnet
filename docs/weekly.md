@@ -88,7 +88,7 @@ Copies earn nothing.
 
 ```bash
 python neurons/validator.py --wallet.name validator --wallet.hotkey default \
-    --benchmark /data/hidden/manifests/*.jsonl --model-dir /models/Qwen3-VL-8B-Instruct \
+    --benchmark '/data/hidden/manifests/*.jsonl' --exam-file <exam file> --model-dir /models/Qwen3-VL-8B-Instruct \
     --chain-endpoint ws://<archive node>:9944
 ```
 

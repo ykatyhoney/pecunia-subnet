@@ -7,9 +7,13 @@ contract" further down). While the contract sets no first week the competition i
 submission and settles no week. The contract names the network and subnet:
 
   python neurons/validator.py --wallet.name validator --wallet.hotkey default \
-      --benchmark /data/hidden/manifests/*.jsonl --exam-file <exam file> --model-dir /models/Qwen3-VL-8B-Instruct
+      --benchmark '/data/hidden/manifests/*.jsonl' --exam-file <exam file> --model-dir /models/Qwen3-VL-8B-Instruct
 
 The exam file is the subnet owner's, given to validators with the hidden pool: what a week's exam is made of.
+--benchmark takes manifest files, or patterns in quotes that the validator expands itself. Under the weekly contract
+the pool is read again whenever one of its manifest files is added, removed or changed, so a pool updated between
+weeks needs no restart. A week is drawn from --benchmark only; --past names the manifests of documents of weeks
+already drawn that are no longer in --benchmark: they are looked up to score those weeks, and never drawn.
 
 Under contract-v1.1 (contract-v1.1.json, described below) one validator scores adapters on a hidden
 benchmark in rounds of blocks, the same command with --contract contract-v1.1.json.
@@ -61,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import glob
 import hashlib
 import json
 import logging
@@ -801,6 +806,9 @@ def step(chain, hub, engine, contract, netuid: int, pool: list, state: State, wo
 #              confirmation score. A best pack that copies an earlier package of another hotkey, or answers exactly
 #              as one did, counts for nothing. Shares go to hotkeys beating the base model by more than the margin
 #              and are set until the next week settles; if none does, the shares of the last week that paid stay
+#   pool       a week is drawn from --benchmark's documents, and a week already drawn finds its documents in
+#              --benchmark or --past. Both are read again when their files change; a pool that changed but cannot be
+#              used draws no new week until it can be (Pool)
 # ---------------------------------------------------------------------------------------------------------------
 
 RECEIPT_BLOCKS = 600  # blocks of receipts read in one call to the chain; what was read is saved after each
@@ -850,17 +858,98 @@ def in_order(pack: dict) -> tuple[int, int]:
     return pack["block"], pack["event"]
 
 
+class Pool:
+    """The hidden pool on disk, as the weekly contract reads it: the documents a week may be drawn from (--benchmark)
+    and, to be looked up only, those of weeks already drawn that are no longer among them (--past). Each list holds
+    manifest files or patterns, which are expanded here, so that a file added later is read too. When a file of
+    either list is added, removed or changed, the pool is read again at the next pass and checked as at start-up. A
+    week already drawn keeps its documents, found in either list; a new week is drawn from --benchmark only. A pool
+    that changed but cannot be used is not taken, and is read again at every pass until it can be: weeks already
+    drawn go on with the documents read before, and no new week is drawn until then."""
+
+    def __init__(self, manifests: list, past: list = ()):
+        self.lists = (list(manifests), list(past))
+        self.contract, self.netuid, self.problem = None, 0, None
+        self.stamp = self._stamp()
+        self.current, self.past = benchmark.load_pools(*self._files())
+        self.documents = {d.id: d for d in (*self.current, *self.past)}
+
+    @classmethod
+    def of(cls, documents: list) -> Pool:
+        """Documents already read, and never read again (contract-v1.1, and tests)."""
+        pool = cls.__new__(cls)
+        pool.lists, pool.contract, pool.netuid, pool.problem = ((), ()), None, 0, None
+        pool.stamp = pool._stamp()
+        pool.current, pool.past, pool.documents = list(documents), [], {d.id: d for d in documents}
+        return pool
+
+    def check(self, contract, netuid: int) -> None:
+        """From now on, a reading of the pool is taken only if it can fill a week of `contract` on `netuid`."""
+        self.contract, self.netuid = contract, netuid
+
+    def _files(self) -> tuple[list[str], list[str]]:
+        return tuple([found for name in names
+                      for found in (sorted(glob.glob(name)) if any(c in name for c in "*?[") else [name])]
+                     for names in self.lists)
+
+    def _stamp(self) -> tuple:
+        """Every file of both lists with its size and time of change: the pool is read again when this changes."""
+        stamp = []
+        for files in self._files():
+            for name in files:
+                try:
+                    info = os.stat(name)
+                    stamp.append((name, info.st_size, info.st_mtime_ns))
+                except OSError:
+                    stamp.append((name, None, None))
+            stamp.append(None)  # where a list ends
+        return tuple(stamp)
+
+    def refresh(self) -> None:
+        """Read the pool again if a file of it was added, removed or changed since it was last read, or if the last
+        reading could not be used: what it lacked may have come since."""
+        stamp = self._stamp()
+        if stamp == self.stamp and self.problem is None:
+            return
+        self.stamp = stamp
+        try:
+            current, past = benchmark.load_pools(*self._files())
+            problem = pool_problem(current)
+            if problem:
+                raise ValueError(problem)
+            if self.contract is not None:
+                weekly.draw(self.contract, current, self.netuid, 0)  # names what it is short of
+        except Exception as exc:  # unreadable, a document in both lists, files missing, too few for a week
+            problem = f"{type(exc).__name__}: {str(exc)[:300]}"
+            if problem != self.problem:  # said once, not at every pass
+                log.error("the pool on disk changed but cannot be used: %s. Weeks already drawn go on with the "
+                          "documents read before; it is read again at every pass, and no new week is drawn until it "
+                          "can be used", problem)
+            self.problem = problem
+            return
+        self.current, self.past, self.problem = current, past, None
+        self.documents = {d.id: d for d in (*current, *past)}
+        log.info("the pool changed on disk and was read again: %d documents to draw from, %d of weeks already drawn",
+                 len(current), len(past))
+
+    def draw_week(self, contract, netuid: int, week: int, salt: str) -> tuple[list, list]:
+        """weekly.draw from --benchmark's documents; refused while the pool on disk cannot be used."""
+        if self.problem:
+            raise ValueError(f"week {week} is not drawn: the pool on disk changed and cannot be used ({self.problem})")
+        return weekly.draw(contract, self.current, netuid, week, salt)
+
+
 def week_salt(chain, contract, week: int) -> str:
     """What seeds a week's draw: the hash of the last block at or before the week's start."""
     return chain.block_hash(chain.block_at(weekly.week_start(contract, week)))
 
 
-def week_record(chain, state: State, contract, pool: list, netuid: int, week: int) -> dict:
+def week_record(chain, state: State, contract, pool: Pool, netuid: int, week: int) -> dict:
     """The record of `week`, made when first needed: its documents are drawn then, and kept by id. The draw is
     seeded with the hash of the last block at or before the week's start, so nobody knows them before."""
     record = state.weeks.get(str(week))
     if record is None:
-        exam, confirm = weekly.draw(contract, pool, netuid, week, week_salt(chain, contract, week))
+        exam, confirm = pool.draw_week(contract, netuid, week, week_salt(chain, contract, week))
         record = state.weeks[str(week)] = {"exam": [d.id for d in exam], "confirm": [d.id for d in confirm],
                                            "fingerprint": None, "base": None, "packs": {}, "settled": None}
         log.info("week %d (from %s): %d exam and %d confirmation documents drawn", week,
@@ -1252,14 +1341,16 @@ def settle_due(chain, contract, state: State) -> None:
         state.save()
 
 
-def week_step(chain, hub, engine, contract, netuid: int, pool: list, state: State, work_dir: Path,
+def week_step(chain, hub, engine, contract, netuid: int, pool, state: State, work_dir: Path,
               dry_run: bool = False, gate=None) -> dict[int, float]:
-    """One pass of the weekly contract. Before each pack: read new receipts, settle the weeks that are due and set the
-    weights of the last one settled. Then score the first queued pack in chain order; the pass ends when none is
-    left to try. A pack that has to wait is tried again RETRY_SECONDS later. With `gate` (duplicates.Gate) every
+    """One pass of the weekly contract. Before each pack: read the pool again if it changed on disk, read new
+    receipts, settle the weeks that are due and set the weights of the last one settled. Then score the first queued
+    pack in chain order; the pass ends when none is left to try. A pack that has to wait is tried again RETRY_SECONDS
+    later. `pool` is a Pool, or a list of documents that is never read again. With `gate` (duplicates.Gate) every
     package is checked for copies once it is downloaded."""
     NOW.resume(weekly.week_of(contract, chain.time()))
-    documents = {d.id: d for d in pool}
+    pool = pool if isinstance(pool, Pool) else Pool.of(pool)
+    pool.refresh()
 
     def record_of(week: int) -> dict | None:
         if not weekly.is_open(contract, week):
@@ -1271,6 +1362,7 @@ def week_step(chain, hub, engine, contract, netuid: int, pool: list, state: Stat
     record_of(weekly.week_of(contract, chain.time()))
     waiting: dict = {}  # (week, key) -> when a pack was set aside in this pass
     while True:
+        pool.refresh()
         read_receipts(chain, contract, state, record_of)
         settle_due(chain, contract, state)
         weights = send_weights(chain, state, dry_run)
@@ -1285,8 +1377,8 @@ def week_step(chain, hub, engine, contract, netuid: int, pool: list, state: Stat
             break
         _, week, key = queued[0]
         record = state.weeks[week]
-        exam, confirm = week_documents(contract, netuid, record, documents, lambda: weekly.draw(
-            contract, pool, netuid, int(week), week_salt(chain, contract, int(week))))
+        exam, confirm = week_documents(contract, netuid, record, pool.documents, lambda: pool.draw_week(
+            contract, netuid, int(week), week_salt(chain, contract, int(week))))
         NOW.set(round_index=int(week))
         if not run_pack(chain, hub, engine, contract, state, record, key, exam, confirm, work_dir, gate):
             waiting[(week, key)] = time.monotonic()
@@ -1298,21 +1390,32 @@ def week_step(chain, hub, engine, contract, netuid: int, pool: list, state: Stat
     return weights
 
 
+def pool_problem(pool: list) -> str | None:
+    """Why the pool cannot be scored (it is empty, or page or OCR files are missing), or None."""
+    if not pool:
+        return "the benchmark has no annotated documents: nothing could be scored"
+    missing, _ = benchmark.inspect_pool(pool)
+    if missing:
+        return f"{len(missing)} page or OCR files of the benchmark are missing, for example {missing[0]}"
+    return None
+
+
 def check_pool(pool: list) -> None:
     """Stop if the pool is empty or page or OCR files are missing; warn about documents without OCR."""
-    if not pool:
-        raise SystemExit("the benchmark has no annotated documents: nothing could be scored")
-    missing, without = benchmark.inspect_pool(pool)
-    if missing:
-        raise SystemExit(f"{len(missing)} page or OCR files of the benchmark are missing, for example {missing[0]}")
+    problem = pool_problem(pool)
+    if problem:
+        raise SystemExit(problem)
+    _, without = benchmark.inspect_pool(pool)
     if without:
         log.warning("%d of %d documents have no OCR text: the pool lists no OCR file for them", without, len(pool))
 
 
-def echo_engine(pool: list) -> EchoEngine:
-    """Answers with the ground truth for any adapter and with nothing for the base model: dry runs only."""
-    answers = {d.id: json.dumps(d.gt, default=float) for d in pool}
-    return EchoEngine(lambda adapter, request: answers[request.document_id] if adapter is not None else "{}")
+def echo_engine(pool) -> EchoEngine:
+    """Answers with the ground truth for any adapter and with nothing for the base model: dry runs only. `pool` is a
+    Pool, whose documents are looked up as it is read again, or a list of documents."""
+    pool = pool if isinstance(pool, Pool) else Pool.of(pool)
+    return EchoEngine(lambda adapter, request: json.dumps(pool.documents[request.document_id].gt, default=float)
+                      if adapter is not None else "{}")
 
 
 def main(argv=None) -> int:
@@ -1324,7 +1427,13 @@ def main(argv=None) -> int:
     parser.add_argument("--wallet.name", dest="wallet_name", default="default")
     parser.add_argument("--wallet.hotkey", dest="wallet_hotkey", default="default")
     parser.add_argument("--wallet.path", dest="wallet_path", default="~/.bittensor/wallets")
-    parser.add_argument("--benchmark", nargs="+", required=True, help="manifest .jsonl files of the hidden pool")
+    parser.add_argument("--benchmark", nargs="+", required=True,
+                        help="manifest .jsonl files of the hidden pool, or patterns in quotes, which the validator "
+                             "expands itself so that files added later are read too")
+    parser.add_argument("--past", nargs="+", default=[],
+                        help="the weekly contract: manifest files, or patterns in quotes, of documents of weeks "
+                             "already drawn that are no longer in --benchmark; looked up to score those weeks, never "
+                             "drawn")
     parser.add_argument("--exam-file", help="the weekly contract (required): the subnet owner's exam file, given "
                                             "with the hidden pool, that says what a week's exam is made of")
     parser.add_argument("--model-dir", help="local copy of the contract's base model at its pinned revision")
@@ -1371,6 +1480,8 @@ def main(argv=None) -> int:
                      "subnet owner's exam file, which comes with the hidden pool")
     if not by_weeks and args.exam_file:
         parser.error(f"--exam-file is for the weekly contract: {contract.version} has none")
+    if not by_weeks and args.past:
+        parser.error(f"--past is for the weekly contract: {contract.version} has no weeks")
     if by_weeks:
         try:
             contract = contracts.with_exam(contract, args.exam_file)
@@ -1396,15 +1507,21 @@ def main(argv=None) -> int:
     if by_weeks and any(not weekly.is_open(contract, int(week)) for week in state.weeks):
         parser.error(f"{state_dir} holds weeks the competition of {contract.version} does not open (its first week "
                      f"is {contract.first_week}): use another --state-dir")
-    pool = benchmark.load_pool(args.benchmark)
-    check_pool(pool)
+    try:
+        pool = Pool(args.benchmark, args.past)
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(f"the hidden pool cannot be read: {exc}")
+    check_pool(pool.current)
     if by_weeks:
         try:  # the pool must hold the documents every week draws
-            weekly.draw(contract, pool, netuid, 0)
+            weekly.draw(contract, pool.current, netuid, 0)
         except ValueError as exc:
             parser.error(str(exc))
-    log.info("benchmark: %d documents; contract %s; scorer files %s", len(pool), contract.version,
+        pool.check(contract, netuid)
+    log.info("benchmark: %d documents; contract %s; scorer files %s", len(pool.current), contract.version,
              scoring.contract_hashes())
+    if pool.past:
+        log.info("past documents: %d, looked up for the weeks already drawn, never drawn", len(pool.past))
     if by_weeks and contract.first_week is None:
         log.warning("the competition is closed: %s sets no first week, so no submission is read and no week "
                     "settles", contract.version)
@@ -1466,7 +1583,7 @@ def main(argv=None) -> int:
             if by_weeks:
                 week_step(chain, hub, engine, contract, netuid, pool, state, state_dir / "tmp", args.dry_run, gate)
             else:
-                step(chain, hub, engine, contract, netuid, pool, state, state_dir / "tmp", args.dry_run, gate)
+                step(chain, hub, engine, contract, netuid, pool.current, state, state_dir / "tmp", args.dry_run, gate)
         except EngineFailure:
             log.exception("the inference engine failed; exiting so the process manager restarts the validator")
             return 1

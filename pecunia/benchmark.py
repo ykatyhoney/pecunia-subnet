@@ -45,9 +45,10 @@ def lineage_root(document_id: str, parents: dict) -> str:
     return document_id
 
 
-def load_pool(manifests, root=None) -> list[Document]:
-    """Every annotated document in the given manifest files, sorted by document id."""
-    documents, parents = [], {}
+def _read(manifests, root, parents: dict, gone_ok: bool = False) -> list[Document]:
+    """The annotated documents of the manifest files, in their order; every entry's parent goes into `parents`. With
+    gone_ok, a document whose annotation file is gone is left out."""
+    documents = []
     for manifest in map(Path, manifests):
         pool = Path(root) if root else manifest.resolve().parent.parent
         for line in manifest.read_text(encoding="utf-8").splitlines():
@@ -55,7 +56,7 @@ def load_pool(manifests, root=None) -> list[Document]:
                 continue
             entry = json.loads(line)
             parents[entry["document_id"]] = entry["parent_document_id"]  # unannotated documents still link lineages
-            if not entry["annotation_path"]:
+            if not entry["annotation_path"] or (gone_ok and not (pool / entry["annotation_path"]).is_file()):
                 continue
             documents.append(Document(
                 entry=entry,
@@ -63,12 +64,35 @@ def load_pool(manifests, root=None) -> list[Document]:
                 pages=[pool / p for p in entry["page_paths"]],
                 ocr=[pool / p for p in entry["ocr_paths"]],
             ))
-    documents = [replace(d, root=lineage_root(d.id, parents)) for d in documents]
-    documents.sort(key=lambda d: d.id)
+    return documents
+
+
+def _rooted(documents: list[Document], parents: dict) -> list[Document]:
+    """The documents with their lineage roots, sorted by document id; duplicate ids are refused."""
+    documents = sorted((replace(d, root=lineage_root(d.id, parents)) for d in documents), key=lambda d: d.id)
     ids = [d.id for d in documents]
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate document ids across the manifests")
     return documents
+
+
+def load_pool(manifests, root=None) -> list[Document]:
+    """Every annotated document in the given manifest files, sorted by document id."""
+    parents: dict = {}
+    return _rooted(_read(manifests, root, parents), parents)
+
+
+def load_pools(manifests, past=(), root=None) -> tuple[list[Document], list[Document]]:
+    """The documents of `manifests`, as load_pool gives them, and those of `past`, sorted by id: documents kept only
+    to be looked up, of which any whose annotation file is gone is left out, since it can no longer be scored.
+    Lineages are followed across both. A document in both is refused."""
+    parents: dict = {}
+    documents, kept = _read(manifests, root, parents), _read(past, root, parents, gone_ok=True)
+    documents, kept = _rooted(documents, parents), _rooted(kept, parents)
+    both = sorted({d.id for d in documents} & {d.id for d in kept})
+    if both:
+        raise ValueError(f"documents both in the pool and in its past documents: {len(both)}, for example {both[0]}")
+    return documents, kept
 
 
 def inspect_pool(documents: list[Document]) -> tuple[list[Path], int]:

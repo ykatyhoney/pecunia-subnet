@@ -5,6 +5,8 @@ import dataclasses
 import hashlib
 import importlib.util
 import json
+import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1046,3 +1048,162 @@ def test_a_subnet_id_or_a_network_alone_never_leaves_the_contracts_subnet(world,
                             "--state-dir", str(world.tmp / "state")])
         err = capsys.readouterr().err
         assert err.count("as well") == 2 and "a chain was opened" not in err
+
+
+# The pool on disk: read again when its manifest files change, with --past for the documents of weeks already drawn.
+
+def write_whole(path: Path, lines: list) -> None:
+    """Write a manifest whole, to a new file renamed into place, as the validator guide asks of a pool in use."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_name(path.name + ".new")
+    new.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    os.replace(new, path)
+
+
+def invoice_of_line(line: str) -> str:
+    entry = json.loads(line)
+    return entry["parent_document_id"] or entry["document_id"]
+
+
+def pool_on_disk(root: Path) -> list:
+    """A pool as make_week_pool writes it, with 12 originals of each difficulty, of which the last 4 of each are held
+    back: their manifest lines are returned, to be added later as a manifest file of their own."""
+    manifest = make_week_pool(root, per_tier=12)
+    lines = manifest.read_text(encoding="utf-8").splitlines()
+    held = [line for line in lines if re.fullmatch(r"zz-t\d\d-(8|9|10|11)", json.loads(line)["document_id"])]
+    write_whole(manifest, [line for line in lines if line not in held])
+    return held
+
+
+def move_to_past(root: Path, invoices: set, add: list = ()) -> None:
+    """As a pool owner may between weeks: every manifest line of `invoices` moves from manifests/ to past/, and the
+    lines `add` come in as a manifest file of their own."""
+    for manifest in sorted((root / "manifests").glob("*.jsonl")):
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+        out = [line for line in lines if invoice_of_line(line) in invoices]
+        past = root / "past" / manifest.name
+        write_whole(past, (past.read_text(encoding="utf-8").splitlines() if past.exists() else []) + out)
+        write_whole(manifest, [line for line in lines if line not in out])
+    if add:
+        write_whole(root / "manifests" / "more.jsonl", list(add))
+
+
+def patterns(root: Path) -> tuple:
+    return [str(root / "manifests" / "*.jsonl")], [str(root / "past" / "*.jsonl")]
+
+
+def invoices_of(pool, record: dict) -> set:
+    return {weekly.invoice_of(pool.documents[i]) for i in record["exam"] + record["confirm"]}
+
+
+def on_disk(w, root: Path):
+    """The pool of `root` as the validator reads it with --benchmark and --past patterns, and a pass over it."""
+    pool = validator.Pool(*patterns(root))
+    pool.check(SMALL, 1)
+
+    def run(block: int, pool=pool, state=None):
+        return validator.week_step(at(w, block), w.hub, validator.echo_engine(pool), SMALL, 1, pool, state,
+                                   w.tmp / "work")
+    return pool, run
+
+
+def test_a_pool_changed_on_disk_is_read_again_and_no_new_week_draws_what_left_it(world, now):
+    w, root = world, world.tmp / "disk"
+    held = pool_on_disk(root)
+    (pool, run), state = on_disk(w, root), validator.State(w.tmp / "state.json")
+    run(100, state=state)                                       # week 2971 is drawn
+    drawn, before = invoices_of(pool, state.weeks["2971"]), list(pool.current)
+    move_to_past(root, drawn, held)                             # between weeks, while the validator runs
+    salt = validator.week_salt(at(w, WEEK_BLOCKS + 100), SMALL, 2972)
+    stale = {weekly.invoice_of(d) for part in weekly.draw(SMALL, before, 1, 2972, salt) for d in part}
+    assert stale & drawn                                        # read at start-up only, it would draw some again
+    run(WEEK_BLOCKS + 100, state=state)                         # no restart
+    record = state.weeks["2972"]
+    assert not invoices_of(pool, record) & drawn and pool.problem is None
+    current = benchmark.load_pool(sorted((root / "manifests").glob("*.jsonl")))
+    drawn_now = weekly.draw(SMALL, current, 1, 2972, salt)      # the week is the pool's on disk now, as drawn anew
+    assert [[d.id for d in part] for part in drawn_now] == [record["exam"], record["confirm"]]
+    assert {weekly.invoice_of(d) for d in pool.past} == drawn
+
+
+def test_a_week_keeps_its_documents_when_they_move_to_past_with_or_without_a_restart(world, now):
+    w, root = world, world.tmp / "disk"
+    held = pool_on_disk(root)
+    (pool, run), state = on_disk(w, root), validator.State(w.tmp / "state.json")
+    pay(w, "alice", "alice/a1", make_adapter(w.tmp / "a1", fill=1), 100)
+    run(200, state=state)
+    record = state.weeks["2971"]
+    assert packs(state)["100-0"]["status"] == "scored"
+    scored = (record["fingerprint"], packs(state)["100-0"]["score"])
+    move_to_past(root, invoices_of(pool, record), held)         # mid-week
+    pay(w, "bob", "bob/b1", make_adapter(w.tmp / "b1", fill=2), 300)
+    run(400, state=state)                                       # the same process reads the pool again
+    assert packs(state)["300-0"]["status"] == "scored"
+    assert (record["fingerprint"], packs(state)["100-0"]["score"]) == scored   # nothing is scored again
+    pay(w, "carol", "carol/c1", make_adapter(w.tmp / "c1", fill=3), 500)
+    restarted, read_back = on_disk(w, root)[0], validator.State(w.tmp / "state.json")   # a restart
+    run(600, pool=restarted, state=read_back)
+    assert packs(read_back)["500-0"]["status"] == "scored"
+    without_past = validator.Pool(patterns(root)[0])
+    with pytest.raises(ValueError, match="no longer in the pool"):   # without --past the week could not be scored
+        validator.week_documents(SMALL, 1, read_back.weeks["2971"], without_past.documents)
+
+
+def test_a_pool_that_changed_but_cannot_be_used_draws_no_new_week_while_the_drawn_one_goes_on(world, now, caplog):
+    w, root = world, world.tmp / "disk"
+    held = pool_on_disk(root)
+    (pool, run), state = on_disk(w, root), validator.State(w.tmp / "state.json")
+    run(100, state=state)
+    drawn = invoices_of(pool, state.weeks["2971"])
+    lines = (root / "manifests" / "pool.jsonl").read_text(encoding="utf-8").splitlines()
+    write_whole(root / "past" / "pool.jsonl", [line for line in lines if invoice_of_line(line) in drawn])  # half moved
+    pay(w, "alice", "alice/a1", make_adapter(w.tmp / "a1", fill=1), 300)
+    run(400, state=state)
+    assert "both in the pool" in pool.problem and "cannot be used" in caplog.text
+    assert packs(state)["300-0"]["status"] == "scored"         # the week already drawn goes on
+    with pytest.raises(ValueError, match="week 2972 is not drawn"):
+        run(WEEK_BLOCKS + 100, state=state)                     # no new week from the pool read before
+    assert "2972" not in state.weeks
+    write_whole(root / "manifests" / "pool.jsonl", [line for line in lines if invoice_of_line(line) not in drawn])
+    write_whole(root / "manifests" / "more.jsonl", held)
+    run(WEEK_BLOCKS + 200, state=state)                         # the move finished: the pool is taken
+    assert pool.problem is None and not invoices_of(pool, state.weeks["2972"]) & drawn
+
+
+def test_a_pool_that_cannot_be_used_is_read_again_at_each_pass_and_taken_once_it_can_be(world, now, caplog):
+    w, root = world, world.tmp / "disk"
+    held = pool_on_disk(root)
+    (pool, run), state = on_disk(w, root), validator.State(w.tmp / "state.json")
+    run(100, state=state)
+    page = root / json.loads(held[0])["page_paths"][0]
+    away = page.with_name(page.name + ".away")
+    page.rename(away)
+    write_whole(root / "manifests" / "more.jsonl", held)        # a manifest before a file it names
+    run(200, state=state)
+    run(300, state=state)
+    assert "missing" in pool.problem and caplog.text.count("cannot be used") == 1   # said once, not at every pass
+    away.rename(page)                                           # the file comes; no manifest file changes
+    run(WEEK_BLOCKS + 100, state=state)
+    assert pool.problem is None and "2972" in state.weeks
+    assert {invoice_of_line(line) for line in held} <= {weekly.invoice_of(d) for d in pool.current}
+
+
+def test_the_validator_takes_patterns_and_past_manifests_on_its_command_line(world, capsys):
+    w, root = world, world.tmp / "disk"
+    pool_on_disk(root)
+    exam = w.tmp / "exam.json"
+    exam.write_text(json.dumps(EXAM), encoding="utf-8")
+    current, past = patterns(root)
+    common = ["--netuid", "1", "--benchmark", *current, "--past", *past, "--fake-chain", str(w.chain), "--echo-engine",
+              "--once"]
+    weeks = [*common, "--exam-file", str(exam), "--contract", contract_file(w.tmp, first_week=2971, exam_documents=4)]
+    at(w, 200)
+    assert validator.main([*weeks, "--state-dir", str(w.tmp / "state")]) == 0
+    lines = (root / "manifests" / "pool.jsonl").read_text(encoding="utf-8").splitlines()
+    write_whole(root / "past" / "pool.jsonl", lines[:1])       # a document in both lists
+    with pytest.raises(SystemExit):
+        validator.main([*weeks, "--state-dir", str(w.tmp / "other")])
+    assert "both in the pool" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        validator.main([*common, "--contract", str(contracts.V1_PATH), "--state-dir", str(w.tmp / "daily")])
+    assert "--past is for the weekly contract" in capsys.readouterr().err

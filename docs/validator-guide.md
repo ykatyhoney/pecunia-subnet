@@ -39,14 +39,15 @@ The revision is `base_revision` in `contract.json`. Download exactly that commit
 - **OCR must be included.** Every document needs `ocr_paths`. The pool owner makes the OCR once and ships it with the pool. Validators only read the stored OCR. At start-up the validator stops if any page or OCR file is missing, and warns about documents without OCR.
 - **The exam file.** The subnet owner gives each validator, with the pool, the exam file that says what a week's exam is made of. Pass it with `--exam-file`. Under contract-v1.3 the validator does not start without it, or with one that is not of the contract or whose exam is not `exam_documents` long. Keep it as private as the pool: a change to it scores the week again, as a change to the contract does.
 - **Enough documents.** Each week's exam and confirmation documents are drawn from the pool as the exam file says ([weekly.md](weekly.md) §3). At start-up the validator checks that the pool can fill them, with page images and OCR, and names what it is short of.
-- **Don't edit a pool in use.** Page images and OCR files are read again at every evaluation, and a change to them starts the round over at the next pass. Manifests and annotations are read at start-up, so changes to them take effect, and start the round over, when the validator restarts; so do changes to the contract, the netuid and the files of pecunia-datasets. Under contract-v1.3 a week keeps its documents by id: while one of them is missing from the pool that week cannot be scored, and a change to their files or to the contract scores the week again from its first pack. A change to the contract that the week's documents no longer fit draws the week again first.
+- **Don't edit a pool in use**, except between weeks as below. Page images and OCR files are read again at every evaluation, and a change to them starts the round over at the next pass. Manifests and annotations are read at start-up (under contract-v1.3 also when a manifest file changes, below), so changes to them take effect, and start the round over, when the validator restarts; so do changes to the contract, the netuid and the files of pecunia-datasets. Under contract-v1.3 a week keeps its documents by id: while one of them is missing from the pool that week cannot be scored, and a change to their files or to the contract scores the week again from its first pack. A change to the contract that the week's documents no longer fit draws the week again first.
+- **Changing the pool between weeks (contract-v1.3).** The validator reads `--benchmark` and `--past` again at the next pass whenever one of their manifest files is added, removed or changed, so no restart is needed. Give them as patterns in quotes, which the validator expands itself, so that files added later are found. A new week is drawn from `--benchmark` only. `--past` lists the manifests of documents of weeks already drawn that are no longer in `--benchmark`: they are looked up to score those weeks and never drawn, and one whose annotation file is gone is skipped. A pool that changed but cannot be used (a manifest that cannot be read, a document in both lists, missing page or OCR files, too few documents for a week) is not taken, and is read again at every pass until it can be: weeks already drawn go on with the documents read before, and no new week is drawn until then. Write each manifest whole, to a new file renamed into place, after the files it names, so that a pass never reads half of one.
 - **Keep it private.** Use access-controlled storage. Never publish its documents, answers, per-document scores or composition. The status heartbeat (section 7) sends a pack's final score only.
 
 ## 4. Run
 
 ```bash
 python neurons/validator.py --wallet.name validator --wallet.hotkey default \
-    --benchmark /data/hidden/manifests/*.jsonl --exam-file <exam file> --model-dir /models/Qwen3-VL-8B-Instruct
+    --benchmark '/data/hidden/manifests/*.jsonl' --exam-file <exam file> --model-dir /models/Qwen3-VL-8B-Instruct
 ```
 
 | Option | Default | Meaning |
@@ -55,7 +56,8 @@ python neurons/validator.py --wallet.name validator --wallet.hotkey default \
 | `--network` | the contract's (`test`) | `finney`, `test` or `local`. Alone, it must repeat the contract's: another network needs `--netuid` too |
 | `--chain-endpoint` | the network's | `ws://` or `wss://` address of your own node of that network; under contract-v1.3 required, and an archive node |
 | `--wallet.name`, `--wallet.hotkey`, `--wallet.path` | `default`, `default`, `~/.bittensor/wallets` | The validator's wallet |
-| `--benchmark` | required | Manifest files of the hidden pool |
+| `--benchmark` | required | Manifest files of the hidden pool, or patterns in quotes (section 3) |
+| `--past` | none | Contract-v1.3: manifest files, or patterns in quotes, of documents of weeks already drawn that are no longer in `--benchmark`; looked up, never drawn (section 3) |
 | `--exam-file` | required under contract-v1.3 | The subnet owner's exam file (section 3) |
 | `--model-dir` | required | Local copy of the base model at the pinned revision |
 | `--state-dir` | `~/.pecunia/validator/<network>-<netuid>-weeks` (contract-v1.3), `<network>-<netuid>` (contract-v1.1) | State file, and scratch space for downloads |
@@ -139,7 +141,7 @@ What is up to you:
 ## 9. Dry run without a chain, Hugging Face or a GPU
 
 ```bash
-python neurons/validator.py --netuid 1 --benchmark <pool>/manifests/*.jsonl --exam-file <exam file> \
+python neurons/validator.py --netuid 1 --benchmark '<pool>/manifests/*.jsonl' --exam-file <exam file> \
     --fake-chain chain.json --local-hub hub/ --echo-engine --once --state-dir /tmp/pecunia-dry-run
 ```
 
@@ -172,7 +174,9 @@ python neurons/validator.py --netuid 1 --benchmark <pool>/manifests/*.jsonl --ex
 | `… holds weeks the competition of contract-v1.3 does not open …` | The state holds weeks before the contract's first week: use another `--state-dir` |
 | `contract-v1.3 reads paid submissions from the events of past blocks, and the chain node cannot serve block …` | The node keeps only recent state: use an archive node of your own |
 | `the pool has too few … invoices for a week: …` | Add the documents the message names |
-| `document … of the week is no longer in the pool: put it back, or the week cannot be scored` | A document the week drew was removed from the pool |
+| `document … of the week is no longer in the pool: put it back, or the week cannot be scored` | A document the week drew is in neither `--benchmark` nor `--past` |
+| `the pool on disk changed but cannot be used: …` | A manifest file of `--benchmark` or `--past` changed, and the pool it gives cannot be used (the message says why): weeks already drawn go on; fix the files, and a later pass takes them |
+| `week … is not drawn: the pool on disk changed and cannot be used (…)` | A new week started while the pool cannot be used: the pass stops there until the pool is fixed |
 | `the week's documents or the contract changed: every score of the week is worked out again` | Their files or the contract changed since the week's scores were worked out |
 | `… paid for submission 4 of a day that allows 3: refused, and not refunded` | A pack over the daily limit |
 | `… paid for a commitment that names no package: it scores nothing` | The paid text is not a valid commitment, or a second payment of that hotkey in the same block replaced it |
