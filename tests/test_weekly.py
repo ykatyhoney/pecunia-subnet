@@ -1188,6 +1188,45 @@ def test_a_pool_that_cannot_be_used_is_read_again_at_each_pass_and_taken_once_it
     assert {invoice_of_line(line) for line in held} <= {weekly.invoice_of(d) for d in pool.current}
 
 
+
+def test_a_pool_read_again_that_cannot_fill_a_week_is_not_taken(world, now):
+    w, root = world, world.tmp / "disk"
+    pool_on_disk(root)
+    (pool, run), state = on_disk(w, root), validator.State(w.tmp / "state.json")
+    run(100, state=state)
+    before = dict(pool.documents)
+    manifest = next((root / "manifests").glob("*.jsonl"))
+    lines = manifest.read_text(encoding="utf-8").splitlines()
+    write_whole(manifest, [line for line in lines if re.fullmatch(r"zz-t01-[0-3]", json.loads(line)["document_id"])])
+    run(200, state=state)                                       # every file is there, but no week can be drawn from it
+    assert pool.problem and pool.problem.startswith("ValueError") and pool.documents == before
+    with pytest.raises(ValueError, match="is not drawn"):
+        run(WEEK_BLOCKS + 100, state=state)                     # and no new week is drawn from it
+    assert "2972" not in state.weeks and pool.documents == before
+
+
+def test_a_week_drawn_again_under_a_new_contract_waits_while_the_pool_cannot_be_used(world, now):
+    w, root = world, world.tmp / "disk"
+    manifest = make_week_pool(root, per_tier=12, captured=4)    # the documents read first could be drawn under either
+    pool, state = validator.Pool(*patterns(root)), validator.State(w.tmp / "state.json")
+    pool.check(SMALL, 1)
+
+    def run(block: int, contract):
+        return validator.week_step(at(w, block), w.hub, validator.echo_engine(pool), contract, 1, pool, state,
+                                   w.tmp / "work")
+    pay(w, "alice", "alice/a1", make_adapter(w.tmp / "a1", fill=1), 100)
+    run(200, SMALL)                                             # drawn under a contract that draws originals only
+    before = [state.weeks["2971"]["exam"], state.weeks["2971"]["confirm"]]
+    lines = manifest.read_text(encoding="utf-8").splitlines()
+    page = root / json.loads(lines[0])["page_paths"][0]
+    page.rename(page.with_name(page.name + ".away"))
+    write_whole(manifest, lines)                                # the pool on disk changed and cannot be used
+    pay(w, "bob", "bob/b1", make_adapter(w.tmp / "b1", fill=2), 300)
+    with pytest.raises(ValueError, match="is not drawn"):
+        run(400, CAPTURED)                                      # the week no longer fits the contract
+    assert [state.weeks["2971"]["exam"], state.weeks["2971"]["confirm"]] == before
+
+
 def test_the_validator_takes_patterns_and_past_manifests_on_its_command_line(world, capsys):
     w, root = world, world.tmp / "disk"
     pool_on_disk(root)
