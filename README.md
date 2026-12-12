@@ -66,7 +66,7 @@ python neurons/miner.py submit ./adapter --repo you/pecunia-a1 --wallet.name min
 python neurons/miner.py status --wallet.name miner --wallet.hotkey default
 ```
 
-- Use a new Hugging Face repo for every upload. Put the write token in `HF_TOKEN`.
+- Use a new Hugging Face repo for every upload. Put the write token in `HF_TOKEN`: `cp .env.example .env`, fill it in, then `set -a; . ./.env; set +a` before you run the miner (the code does not read `.env` itself). Never commit `.env`; `.gitignore` already skips it.
 - `submit` checks that the competition is open and that the hotkey has a submission of the UTC day left, uploads to a private repo, pays for the commitment on chain, then makes the repo public. A submission that stays unreadable for `max_retry_blocks` scores nothing.
 - **What pays:** the competition opens in the week `first_week` names; until a contract sets it, `submit` takes no payment and nothing is scored. A week runs from Tuesday 00:00 UTC to the next. Each submission is scored on the week's hidden exam, and each hotkey's best on the week's confirmation documents, whose scores nobody sees before the week settles. The hotkeys whose best beats the base model there by more than `margin` share the model pay by how far they beat it (`pay`: gain): those shares set the model miners' weights from the settle (due Tuesday 12:00 UTC; a long queue can hold it back up to 12 hours) until the next week settles. If no entry beats the base model by more than `margin`, the last paid shares stay in force. Copies of someone else's weights, even altered ones, are not paid. Full rules: [docs/weekly.md](docs/weekly.md).
 - **A daily limit** (`submissions_per_day`). A submission over it is refused, and no fee is refunded, whatever becomes of the submission.

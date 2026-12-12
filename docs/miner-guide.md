@@ -32,6 +32,8 @@ pip install -e ".[miner]"             # chain and Hugging Face upload
 
 Use `.venv-miner` for `check`, `submit`, and `status`. `check` has no GPU requirement.
 
+Settings go in a `.env` file: `cp .env.example .env`, fill it in, then `set -a; . ./.env; set +a` before you run the miner (the code does not read `.env` itself). Never commit `.env`; `.gitignore` already skips it.
+
 ## 3. Wallet
 
 `miner.py` reads the wallet from `--wallet.name`, `--wallet.hotkey`, and `--wallet.path` (default `~/.bittensor/wallets`). Create the wallet and register the hotkey on the subnet with the Bittensor CLI that comes with `bittensor==11.3.0` before you commit.
