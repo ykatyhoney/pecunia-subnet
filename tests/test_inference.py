@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from pecunia.inference import EngineFailure, VLLMEngine, model_revision
+from pecunia import inference
+from pecunia.inference import BATCH, EngineFailure, VLLMEngine, model_revision
 from pecunia.prompt import Request
 from tests.helpers import CONTRACT, make_adapter
 
@@ -222,6 +223,77 @@ def test_the_engine_loads_a_folder_the_validator_wrote(tmp_path):
     assert weights == (adapter / "adapter_model.safetensors").read_bytes()
     assert not folder.exists()                                              # removed once the adapter is done
     assert json.loads((adapter / "adapter_config.json").read_text())["notes"] == "anything at all"  # original kept
+
+
+# --- every batch has the same time budget ------------------------------------------------------------------
+
+class Timed(FakeLLM):
+    """Answers run side by side on a clock that each step moves on by a second; each takes needs(text) seconds."""
+
+    def __init__(self, monkeypatch, needs):
+        super().__init__()
+        self.now, self.needs, self.ends, self.aborted_at = 0, needs, {}, []
+        monkeypatch.setattr(inference, "time", SimpleNamespace(monotonic=lambda: self.now))
+
+    def enqueue_chat(self, conversations, params, use_tqdm, lora_request):
+        ids = super().enqueue_chat(conversations, params, use_tqdm, lora_request)
+        for i in ids:
+            key = i.rsplit("-", 1)[0]
+            self.ends[key] = self.now + self.needs(self.pending[key])
+        return ids
+
+    def step(self):
+        self.now += 1
+        done = {i: text for i, text in self.pending.items() if self.ends[i] <= self.now}
+        for i in done:
+            del self.pending[i]
+        return [SimpleNamespace(request_id=i, finished=True, outputs=[SimpleNamespace(
+            text=f"answer to {text}", token_ids=[1, 2, 3], finish_reason="stop")]) for i, text in done.items()]
+
+    def abort_request(self, ids, internal):
+        self.aborted_at.append(self.now)
+        super().abort_request(ids, internal)
+
+
+def test_every_batch_has_the_budget_of_a_full_one_within_the_evaluations(monkeypatch):
+    budget = CONTRACT.max_seconds_per_document * BATCH
+    alone = engine_with(Timed(monkeypatch, lambda text: budget)).run(None, requests("a"))  # a batch of one document
+    assert [(r.text, r.timed_out, r.finish) for r in alone] == [("answer to a", False, "stop")]
+    llm = Timed(monkeypatch, lambda text: 2 * budget)
+    late = engine_with(llm).run(None, requests("a"))
+    assert llm.aborted_at == [budget + 1]                   # the first step past its batch's budget
+    assert [(r.cut_off, r.timed_out, r.finish) for r in late] == [(True, True, None)]
+    # The evaluation's budget bounds every batch: a full batch, then one document that starts 100 s later.
+    llm = Timed(monkeypatch, lambda text: 2 * budget if text == "last" else 100)
+    contract = dataclasses.replace(CONTRACT, max_seconds_per_evaluation=budget + 50)
+    results = engine_with(llm, contract).run(None, requests(*["d"] * BATCH, "last"))
+    assert llm.aborted_at == [budget + 51] and [r.timed_out for r in results] == [False] * BATCH + [True]
+
+
+def test_a_long_answer_is_not_cut_off_for_its_place_in_the_list(monkeypatch):
+    slow = CONTRACT.max_seconds_per_document * BATCH // 2   # within a full batch's budget
+    seen = []
+    for place in (0, BATCH + 6):                            # first, or 39th of 40: in a last batch of 8
+        texts = [f"d{i}" for i in range(BATCH + 7)]
+        texts.insert(place, "long")
+        llm = Timed(monkeypatch, lambda text: slow if text == "long" else 5)
+        results = engine_with(llm).run(None, requests(*texts))
+        assert not llm.aborted_at and not any(r.cut_off for r in results)
+        assert [r.batch for r in results] == [0] * BATCH + [1] * 8
+        long = results[place]
+        seen.append((long.text, long.tokens, long.cut_off, long.timed_out, long.finish))
+    assert seen[0] == seen[1] == ("answer to long", 3, False, False, "stop")
+
+
+def test_each_result_says_how_its_answer_ended():
+    cut = engine_with(Cutting()).run(None, requests("short", "too long"))
+    assert [(r.finish, r.timed_out, r.batch) for r in cut] == [("stop", False, 0), ("length", False, 0)]
+    stalled = engine_with(FakeLLM(stalls=True), dataclasses.replace(CONTRACT, max_seconds_per_document=0))
+    assert [(r.finish, r.timed_out) for r in stalled.run(None, requests("a"))] == [(None, True)]   # aborted
+    spent = engine_with(FakeLLM(), dataclasses.replace(CONTRACT, max_seconds_per_evaluation=0))
+    assert [(r.finish, r.timed_out) for r in spent.run(None, requests("a"))] == [(None, True)]     # never started
+    rejected = engine_with(Cutting(rejects="b")).run(None, requests("a", "b"))
+    assert [(r.text, r.finish, r.timed_out) for r in rejected] == [("answer to a", "stop", False), ("", None, False)]
 
 
 def test_the_engine_runs_offline(monkeypatch, tmp_path):

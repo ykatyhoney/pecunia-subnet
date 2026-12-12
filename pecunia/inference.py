@@ -5,7 +5,7 @@ import logging
 import os
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -24,10 +24,18 @@ class Result:
     seconds: float         # inference time charged to this document
     tokens: int = 0        # tokens generated
     cut_off: bool = False  # the answer hit the token limit or ran out of time: the adapter did not finish it
+    finish: str | None = None  # why the engine ended it: "stop", or "length" at the token limit; None: no answer
+    timed_out: bool = False    # the time budget ran out before the answer was finished, or before it was started
+    batch: int | None = None   # the batch the document ran in, counted from 0; None for an engine without batches
+
+
+def _finish(output) -> str | None:
+    reason = getattr(output.outputs[0], "finish_reason", None)
+    return None if reason is None else str(reason)
 
 
 def _cut(output) -> bool:
-    return getattr(output.outputs[0], "finish_reason", None) == "length"
+    return _finish(output) == "length"
 
 
 OFFLINE = {"VLLM_NO_USAGE_STATS": "1", "DO_NOT_TRACK": "1", "VLLM_PLUGINS": "", "HF_HUB_OFFLINE": "1",
@@ -65,9 +73,10 @@ class VLLMEngine:
 
     Linux with an NVIDIA GPU (compute capability 8.0+ for bf16). vLLM only ever gets local paths,
     so it never downloads anything, and adapters are tensors only, so nothing a miner submits can run.
-    Every document has a generation budget (contract.max_seconds_per_document); documents still
-    running when a batch's budget is spent are aborted and get an empty answer. All of one adapter's
-    documents share contract.max_seconds_per_evaluation; those not started by then get none either.
+    Every batch, a shorter last one too, has contract.max_seconds_per_document for each of the BATCH
+    documents a batch can hold, so a document's budget does not depend on where in the list it falls;
+    documents still running when their batch's budget is spent are aborted and get an empty answer. All of
+    one adapter's documents share contract.max_seconds_per_evaluation; those not started by then get none either.
     """
 
     def __init__(self, contract: Contract, model_dir: Path, gpu_memory_utilization: float = 0.9):
@@ -142,12 +151,13 @@ class VLLMEngine:
             self._engine(self.llm.reset_mm_cache)
             self._engine(self.llm.reset_prefix_cache)
             results, until = [], time.monotonic() + self.contract.max_seconds_per_evaluation
-            for start in range(0, len(requests), BATCH):
+            for index, start in enumerate(range(0, len(requests), BATCH)):
                 batch = requests[start:start + BATCH]
                 if time.monotonic() >= until:  # the evaluation's budget is spent: the rest never starts
-                    results += [Result("", 0.0, cut_off=True) for _ in batch]
+                    found = [Result("", 0.0, cut_off=True, timed_out=True) for _ in batch]
                 else:
-                    results += self._batch(batch, params, lora, until)
+                    found = self._batch(batch, params, lora, until)
+                results += [replace(r, batch=index) for r in found]
             return results
         finally:
             if lora is not None:
@@ -190,7 +200,10 @@ class VLLMEngine:
         return [done.get(e) for e in external], time.monotonic() - began
 
     def _batch(self, batch: list[Request], params, lora, until: float) -> list[Result]:
-        deadline = min(time.monotonic() + self.contract.max_seconds_per_document * len(batch), until)
+        # A full batch's budget, whatever this batch's size: a document's budget must not depend on its place in the
+        # list. In proportion to the size, a long answer that a full batch finishes would be cut off in a short last
+        # batch. The evaluation's budget still bounds every batch.
+        deadline = min(time.monotonic() + self.contract.max_seconds_per_document * BATCH, until)
         try:
             outputs, elapsed = self._generate(batch, params, lora, deadline)
         except (EngineFailure, BenchmarkUnreadable):
@@ -203,12 +216,12 @@ class VLLMEngine:
         # generated; those that ran out of time are charged all of it.
         tokens = [max(1, len(o.outputs[0].token_ids)) if o is not None else 0 for o in outputs]
         total = sum(tokens) or 1
-        return [Result(o.outputs[0].text, elapsed * n / total, n, _cut(o)) if o is not None
-                else Result("", elapsed, cut_off=True) for o, n in zip(outputs, tokens)]
+        return [Result(o.outputs[0].text, elapsed * n / total, n, _cut(o), _finish(o)) if o is not None
+                else Result("", elapsed, cut_off=True, timed_out=True) for o, n in zip(outputs, tokens)]
 
     def _single(self, request: Request, params, lora, deadline: float) -> Result:
         if time.monotonic() >= deadline:
-            return Result("", 0.0, cut_off=True)
+            return Result("", 0.0, cut_off=True, timed_out=True)
         try:
             outputs, elapsed = self._generate([request], params, lora, deadline)
         except (EngineFailure, BenchmarkUnreadable):
@@ -221,8 +234,8 @@ class VLLMEngine:
             return Result("", 0.0)
         output = outputs[0]
         if output is None:
-            return Result("", elapsed, cut_off=True)
-        return Result(output.outputs[0].text, elapsed, len(output.outputs[0].token_ids), _cut(output))
+            return Result("", elapsed, cut_off=True, timed_out=True)
+        return Result(output.outputs[0].text, elapsed, len(output.outputs[0].token_ids), _cut(output), _finish(output))
 
 
 class EchoEngine:

@@ -46,8 +46,9 @@ def score_week(engine: Engine, adapter_dir: Path | None, documents: list, contra
     """Run the adapter on a week's documents (benchmark.Document, in one run) and score them with score-v1.1.
 
     Returns, in the documents' order, {"id", "tier", "score", "right": every field right, "answer": a digest of the
-    answer (None if there was none), "cut_off": stopped by the token or time limit}. The pack's score is the mean of
-    the scores (weekly.mean_score)."""
+    answer (None if there was none), "cut_off": stopped by the token or time limit}, and how the document ran:
+    "seconds", "tokens", "finish", "timed_out" and "batch" (inference.Result). The pack's score is the mean of the
+    scores (weekly.mean_score). These records stay in the validator's state; the status heartbeat carries none."""
     try:
         requests = [prompt.build(d, contract.max_pages) for d in documents]
     except OSError as exc:
@@ -59,5 +60,7 @@ def score_week(engine: Engine, adapter_dir: Path | None, documents: list, contra
         found.append({"id": d.id, "tier": weekly.tier_of(d.entry),
                       "score": scoring.document_score(result, r.seconds, d.entry["page_count"]),
                       "right": (result["accuracy"] or 0.0) >= 1 - 1e-9,
-                      "answer": None if r.cut_off else scoring.answer_digest(r.text), "cut_off": bool(r.cut_off)})
+                      "answer": None if r.cut_off else scoring.answer_digest(r.text), "cut_off": bool(r.cut_off),
+                      "seconds": r.seconds, "tokens": r.tokens, "finish": r.finish, "timed_out": bool(r.timed_out),
+                      "batch": r.batch})
     return found

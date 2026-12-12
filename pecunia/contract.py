@@ -54,7 +54,8 @@ class Contract:
     max_image_pixels: int           # pages are resized to at most this many pixels before the model sees them
     max_new_tokens: int
     max_model_len: int
-    max_seconds_per_document: int   # generation budget per document in a batch; later ones get an empty answer
+    max_seconds_per_document: int   # generation budget per document: every batch gets it for as many documents as a
+                                    # full batch holds; documents still running then get an empty answer
     max_seconds_per_evaluation: int  # for all of one adapter's documents; those not started by then get none
     # Rounds and weights.
     round_blocks: int               # a round's documents stay fixed for this many blocks

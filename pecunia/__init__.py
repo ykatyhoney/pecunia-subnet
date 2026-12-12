@@ -1,6 +1,6 @@
 """Pecunia subnet: miner and validator for the invoice-understanding competition."""
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 # Sent with every weight update. The subnet owner raises the chain's weights_version to this
 # number when every validator must upgrade.

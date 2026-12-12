@@ -562,6 +562,38 @@ def test_packs_are_scored_as_they_come_and_the_week_settles_on_the_confirmation(
     assert not list((w.tmp / "work").iterdir())               # downloads are deleted once scored
 
 
+def keys_in(value) -> set:
+    """Every key of a heartbeat body, at any depth."""
+    return set(value).union(*(keys_in(v) for v in value.values())) if isinstance(value, dict) else set()
+
+
+def test_how_each_document_ran_stays_in_the_state_and_out_of_every_heartbeat(world, now, monkeypatch):
+    w, bodies = world, []
+    for name in ("week", "set", "resume", "begin", "advance", "end", "refused"):
+        def record(*args, _method=getattr(now, name), **kwargs):
+            found = _method(*args, **kwargs)
+            bodies.append(now.body("validator", "0.2.1", 1_800_000_000))   # what a heartbeat would send now
+            return found
+        monkeypatch.setattr(now, name, record)
+
+    class Reporting(EchoEngine):   # as the GPU engine reports its answers: time, tokens, how each ended, its batch
+        def run(self, adapter_dir, requests):
+            return [dataclasses.replace(r, seconds=2.5, tokens=40, finish="stop", batch=0)
+                    for r in super().run(adapter_dir, requests)]
+
+    eng, state = Reporting(engine(w.pool, by_fill({1: 1})).answer), validator.State(w.tmp / "state.json")
+    pay(w, "alice", "alice/a", make_adapter(w.tmp / "a", fill=1), 100)
+    step(w, 200, eng, state)
+    assert step(w, WEEK_BLOCKS + 10, eng, state) == {1: 1.0}
+    ran = {"seconds": 2.5, "tokens": 40, "finish": "stop", "timed_out": False, "batch": 0}
+    saved = validator.State(w.tmp / "state.json").weeks["2971"]
+    pack = saved["packs"]["100-0"]
+    documents = saved["base"]["exam"] + saved["base"]["confirm"] + pack["exam"] + pack["confirm"]
+    assert len(documents) == 4 * 4 and all({name: d[name] for name in ran} == ran for d in documents)
+    assert any(body.get("last_result", {}).get("miner") == "alice" for body in bodies)   # the pack's result was sent
+    assert all(not keys_in(body) & set(ran) for body in bodies)                         # and nothing of how it ran
+
+
 def test_a_validator_updated_during_a_week_draws_it_again_and_scores_it_again(world, now):
     w, calls = world, []
     w.pool = benchmark.load_pool([make_week_pool(w.tmp / "captured", captured=4)])
